@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>NixOS Integration</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <span class="dot" id="status-dot" aria-hidden="true"></span>
+        <h1>NixOS Integration</h1>
+      </div>
+      <span class="badge" id="browser-badge">...</span>
+    </header>
+
+    <section class="tab-card" id="tab-card">
+      <div class="tab-title" id="tab-title">Loading active tab...</div>
+      <div class="tab-domain" id="tab-domain"></div>
+    </section>
+
+    <section class="actions" id="actions-list">
+      <div class="empty">Loading actions...</div>
+    </section>
+
+    <footer class="footer">
+      <div class="feedback" id="feedback"></div>
+      <button type="button" class="link-btn" id="reconnect-btn" hidden>Reconnect</button>
+    </footer>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "name": "nixos-browser-integration",
+  "version": "0.1.0",
+  "description": "General-purpose NixOS Integration browser extension (Firefox/Zen & Chromium/Helium), Native Messaging bridge, and CLI.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "check": "bun run typecheck && bun test"
+  },
+  "dependencies": {
+    "defuddle": "^0.19.6"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.0",
+    "@types/chrome": "^0.1.24",
+    "typescript": "^5.8.0"
+  }
+}
