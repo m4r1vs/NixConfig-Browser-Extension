@@ -36,6 +36,7 @@ describe("Extension & Native Messaging manifests", () => {
       (manifest.browser_specific_settings as { gecko: { id: string } }).gecko.id,
     ).toBe(FIREFOX_ADDON_ID);
     expect((manifest.background as { scripts: string[] }).scripts).toEqual(["background.js"]);
+    expect(manifest.permissions as string[]).toContain("contextMenus");
     expect(manifest.key).toBeUndefined();
   });
 

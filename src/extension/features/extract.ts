@@ -125,6 +125,68 @@ export async function extractActiveTabArticle(
   return runExtractionInTab(tab.id, browser);
 }
 
+export interface ExtractUrlOptions {
+  timeoutMs?: number;
+  settleMs?: number;
+  cookieStoreId?: string;
+  windowId?: number;
+}
+
+export async function extractUrlInBackgroundTab(
+  browser: ExtractedArticle["browser"],
+  rawUrl: string,
+  options: ExtractUrlOptions = {},
+): Promise<ExtractedArticle> {
+  const url = rawUrl.trim();
+  if (!isHttpUrl(url)) {
+    throw new RpcErrorWithCode("INVALID_PARAMS", `Invalid HTTP(S) URL: ${url}`);
+  }
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && options.timeoutMs >= 2000
+      ? options.timeoutMs
+      : DEFAULT_EXTRACT_URL_TIMEOUT_MS;
+  const settleMs =
+    typeof options.settleMs === "number" && options.settleMs >= 0
+      ? options.settleMs
+      : DEFAULT_EXTRACT_URL_SETTLE_MS;
+
+  const createProps: Record<string, unknown> = { url, active: false };
+  if (typeof options.windowId === "number" && options.windowId >= 0) {
+    createProps.windowId = options.windowId;
+  }
+  // Preserve Firefox/Zen Multi-Account Container (Space) so subscriber cookies match the source tab.
+  if (typeof options.cookieStoreId === "string" && options.cookieStoreId.length > 0) {
+    createProps.cookieStoreId = options.cookieStoreId;
+  }
+
+  let created: chrome.tabs.Tab;
+  try {
+    created = await ext.tabs.create(createProps as chrome.tabs.CreateProperties);
+  } catch {
+    // Fallback without container/window overrides on browsers that reject extra create properties.
+    created = await ext.tabs.create({ url, active: false });
+  }
+
+  const tabId = created.id;
+  if (typeof tabId !== "number") {
+    throw new RpcErrorWithCode("TAB_CREATE_FAILED", "Browser failed to create background tab.");
+  }
+
+  try {
+    await waitForTabComplete(tabId, timeoutMs);
+    if (settleMs > 0) {
+      await new Promise((r) => setTimeout(r, settleMs));
+    }
+    return await runExtractionInTab(tabId, browser);
+  } finally {
+    try {
+      await ext.tabs.remove(tabId);
+    } catch {
+      // Tab may already have been closed by the user.
+    }
+  }
+}
+
 export const extractFeature: FeatureModule = {
   name: "extract",
   methods: {
@@ -151,38 +213,16 @@ export const extractFeature: FeatureModule = {
 
     "page.extractUrl": async (params, ctx) => {
       const url = typeof params.url === "string" ? params.url.trim() : "";
-      if (!isHttpUrl(url)) {
-        throw new RpcErrorWithCode("INVALID_PARAMS", `Invalid HTTP(S) URL: ${url}`);
-      }
-      const timeoutMs =
-        typeof params.timeoutMs === "number" && params.timeoutMs >= 2000
-          ? params.timeoutMs
-          : DEFAULT_EXTRACT_URL_TIMEOUT_MS;
-      const settleMs =
-        typeof params.settleMs === "number" && params.settleMs >= 0
-          ? params.settleMs
-          : DEFAULT_EXTRACT_URL_SETTLE_MS;
-
-      const created = await ext.tabs.create({ url, active: false });
-      const tabId = created.id;
-      if (typeof tabId !== "number") {
-        throw new RpcErrorWithCode("TAB_CREATE_FAILED", "Browser failed to create background tab.");
-      }
-
-      try {
-        await waitForTabComplete(tabId, timeoutMs);
-        if (settleMs > 0) {
-          await new Promise((r) => setTimeout(r, settleMs));
-        }
-        const article = await runExtractionInTab(tabId, ctx.getMeta().browser);
-        return { article };
-      } finally {
-        try {
-          await ext.tabs.remove(tabId);
-        } catch {
-          // Tab may already have been closed by the user.
-        }
-      }
+      const timeoutMs = typeof params.timeoutMs === "number" ? params.timeoutMs : undefined;
+      const settleMs = typeof params.settleMs === "number" ? params.settleMs : undefined;
+      const cookieStoreId =
+        typeof params.cookieStoreId === "string" ? params.cookieStoreId : undefined;
+      const article = await extractUrlInBackgroundTab(ctx.getMeta().browser, url, {
+        timeoutMs,
+        settleMs,
+        cookieStoreId,
+      });
+      return { article };
     },
   },
 };

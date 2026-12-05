@@ -1,5 +1,5 @@
 export const EXTENSION_NAME = "NixOS Integration";
-export const EXTENSION_VERSION = "0.1.2";
+export const EXTENSION_VERSION = "0.1.3";
 export const NATIVE_HOST_NAME = "dev.niveri.nixos_integration";
 export const FIREFOX_ADDON_ID = "nixos-integration@niveri.dev";
 

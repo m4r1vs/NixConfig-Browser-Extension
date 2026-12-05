@@ -8,7 +8,14 @@ import type {
   WireMessage,
 } from "../shared/protocol";
 import { detectBrowserMeta, ext } from "./compat";
-import { actionsFeature, invokeHostAction, listHostActions } from "./features/actions";
+import {
+  actionsFeature,
+  invokeHostAction,
+  invokeHostActionOnLink,
+  listHostActions,
+  parseActionMenuId,
+  syncContextMenus,
+} from "./features/actions";
 import { coreFeature, getActiveTab } from "./features/core";
 import { extractFeature } from "./features/extract";
 import { type FeatureContext, RpcRouter } from "./router";
@@ -169,6 +176,8 @@ function connectNative(): void {
       focused: isWindowFocused,
       lastFocusedAt,
     });
+
+    void syncContextMenus(featureContext);
   } catch (err) {
     lastDisconnectError = err instanceof Error ? err.message : String(err);
     nativePort = null;
@@ -277,6 +286,46 @@ if (ext.alarms) {
     if (alarm.name === KEEPALIVE_ALARM && !nativePort) {
       connectNative();
     }
+  });
+}
+
+// Context menu support (e.g., right-clicking a link -> "Send to reMarkable").
+if (ext.contextMenus) {
+  ext.contextMenus.onClicked.addListener((info, tab) => {
+    const actionId = parseActionMenuId(info.menuItemId);
+    if (!actionId) return;
+
+    const cookieStoreId = (tab as (chrome.tabs.Tab & { cookieStoreId?: string }) | undefined)
+      ?.cookieStoreId;
+    const windowId = tab?.windowId;
+
+    void (async () => {
+      try {
+        await ext.action?.setBadgeText?.({ text: "…" });
+        await ext.action?.setBadgeBackgroundColor?.({ color: "#3b6ea5" });
+        const result = info.linkUrl
+          ? await invokeHostActionOnLink(featureContext, actionId, info.linkUrl, {
+              cookieStoreId,
+              windowId,
+            })
+          : await invokeHostAction(featureContext, actionId);
+        if (result.ok) {
+          await ext.action?.setBadgeText?.({ text: "" });
+        } else {
+          await ext.action?.setBadgeText?.({ text: "!" });
+          await ext.action?.setBadgeBackgroundColor?.({ color: "#c0392b" });
+          setTimeout(() => {
+            void ext.action?.setBadgeText?.({ text: "" });
+          }, 5000);
+        }
+      } catch {
+        await ext.action?.setBadgeText?.({ text: "!" });
+        await ext.action?.setBadgeBackgroundColor?.({ color: "#c0392b" });
+        setTimeout(() => {
+          void ext.action?.setBadgeText?.({ text: "" });
+        }, 5000);
+      }
+    })();
   });
 }
 

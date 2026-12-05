@@ -1,68 +1,166 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolveActionsConfigPath } from "../shared/paths";
-import type { ActionDescriptor, ActionInputKind, ActionRunResult } from "../shared/protocol";
+import type {
+  ActionContextKind,
+  ActionDescriptor,
+  ActionInputKind,
+  ActionRunResult,
+} from "../shared/protocol";
 
 export interface ConfiguredAction extends ActionDescriptor {
   command: string[];
 }
 
+export interface ActionsConfig {
+  actions: Map<string, ConfiguredAction>;
+  notifyCommand: string[];
+}
+
 interface RawActionsFile {
+  notifyCommand?: unknown;
   actions?: Record<
     string,
     {
       label?: unknown;
+      contextLabel?: unknown;
       description?: unknown;
       command?: unknown;
       input?: unknown;
+      contexts?: unknown;
+      notifyTag?: unknown;
     }
   >;
 }
 
 const VALID_INPUTS = new Set<ActionInputKind>(["none", "active-tab", "extracted-article"]);
+const VALID_CONTEXTS = new Set<ActionContextKind>(["link", "page"]);
 
-export function loadConfiguredActions(
+export function loadActionsConfig(
   configPath: string = resolveActionsConfigPath(),
-): Map<string, ConfiguredAction> {
-  const result = new Map<string, ConfiguredAction>();
-  if (!existsSync(configPath)) return result;
+): ActionsConfig {
+  const actions = new Map<string, ConfiguredAction>();
+  let notifyCommand: string[] = [];
+
+  if (!existsSync(configPath)) return { actions, notifyCommand };
 
   let parsed: RawActionsFile;
   try {
     parsed = JSON.parse(readFileSync(configPath, "utf8")) as RawActionsFile;
   } catch {
-    return result;
+    return { actions, notifyCommand };
   }
 
-  if (!parsed || typeof parsed !== "object" || !parsed.actions || typeof parsed.actions !== "object") {
-    return result;
+  if (!parsed || typeof parsed !== "object") {
+    return { actions, notifyCommand };
+  }
+
+  if (Array.isArray(parsed.notifyCommand)) {
+    notifyCommand = parsed.notifyCommand.filter(
+      (c): c is string => typeof c === "string" && c.length > 0,
+    );
+  }
+
+  if (!parsed.actions || typeof parsed.actions !== "object") {
+    return { actions, notifyCommand };
   }
 
   for (const [id, entry] of Object.entries(parsed.actions)) {
     if (!entry || typeof entry !== "object") continue;
     const label = typeof entry.label === "string" ? entry.label.trim() : "";
+    const contextLabel = typeof entry.contextLabel === "string" ? entry.contextLabel.trim() : "";
     const description = typeof entry.description === "string" ? entry.description.trim() : "";
+    const notifyTag = typeof entry.notifyTag === "string" ? entry.notifyTag.trim() : "";
     const rawInput = typeof entry.input === "string" ? (entry.input as ActionInputKind) : "none";
     const input: ActionInputKind = VALID_INPUTS.has(rawInput) ? rawInput : "none";
+    const contexts = Array.isArray(entry.contexts)
+      ? entry.contexts.filter(
+          (c): c is ActionContextKind => typeof c === "string" && VALID_CONTEXTS.has(c as ActionContextKind),
+        )
+      : [];
     const command = Array.isArray(entry.command)
       ? entry.command.filter((c): c is string => typeof c === "string" && c.length > 0)
       : [];
 
     if (!id || !label || command.length === 0) continue;
-    result.set(id, { id, label, description, input, command });
-  }
-
-  return result;
-}
-
-export function listActionDescriptors(configPath?: string): ActionDescriptor[] {
-  return Array.from(loadConfiguredActions(configPath).values()).map(
-    ({ id, label, description, input }) => ({
+    actions.set(id, {
       id,
       label,
       description,
       input,
+      ...(contextLabel ? { contextLabel } : {}),
+      ...(contexts.length > 0 ? { contexts } : {}),
+      ...(notifyTag ? { notifyTag } : {}),
+      command,
+    });
+  }
+
+  return { actions, notifyCommand };
+}
+
+export function loadConfiguredActions(
+  configPath: string = resolveActionsConfigPath(),
+): Map<string, ConfiguredAction> {
+  return loadActionsConfig(configPath).actions;
+}
+
+export function listActionDescriptors(configPath?: string): ActionDescriptor[] {
+  return Array.from(loadConfiguredActions(configPath).values()).map(
+    ({ id, label, description, input, contextLabel, contexts, notifyTag }) => ({
+      id,
+      label,
+      description,
+      input,
+      ...(contextLabel ? { contextLabel } : {}),
+      ...(contexts && contexts.length > 0 ? { contexts } : {}),
+      ...(notifyTag ? { notifyTag } : {}),
     }),
   );
+}
+
+export async function runHostNotification(
+  params: {
+    summary: string;
+    body?: string;
+    urgency?: string;
+    timeoutMs?: number;
+    syncTag?: string;
+    transient?: boolean;
+  },
+  configPath?: string,
+): Promise<{ ok: boolean }> {
+  const { notifyCommand } = loadActionsConfig(configPath);
+  if (notifyCommand.length === 0) {
+    return { ok: false };
+  }
+
+  const urgency =
+    params.urgency === "low" || params.urgency === "critical" ? params.urgency : "normal";
+  const timeoutMs =
+    typeof params.timeoutMs === "number" && params.timeoutMs > 0 ? Math.round(params.timeoutMs) : 5000;
+
+  const argv = [...notifyCommand, "-u", urgency, "-t", String(timeoutMs)];
+  if (params.transient) {
+    argv.push("-e");
+  }
+  if (params.syncTag) {
+    argv.push("-h", `string:synchronous:${params.syncTag}`);
+  }
+  argv.push(params.summary);
+  if (params.body) {
+    argv.push(params.body);
+  }
+
+  try {
+    const proc = Bun.spawn(argv, {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    const code = await proc.exited;
+    return { ok: code === 0 };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export async function runConfiguredAction(

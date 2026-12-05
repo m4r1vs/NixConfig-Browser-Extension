@@ -58,7 +58,7 @@
 
       built = stdenv.mkDerivation {
         pname = "nixos-browser-integration-dist";
-        version = "0.1.2";
+        version = "0.1.3";
         inherit src bunDeps;
         nativeBuildInputs = [
           bun2nixPkg.hook
@@ -113,7 +113,7 @@
 
       native-host = stdenv.mkDerivation {
         pname = "nixos-browser-host";
-        version = "0.1.2";
+        version = "0.1.3";
         dontUnpack = true;
         nativeBuildInputs = [makeWrapper];
         passthru = {
@@ -167,7 +167,7 @@
 
       browser-ctl = stdenv.mkDerivation {
         pname = "nixos-browser-ctl";
-        version = "0.1.2";
+        version = "0.1.3";
         dontUnpack = true;
         nativeBuildInputs = [makeWrapper];
         installPhase = ''
@@ -218,7 +218,7 @@
     in {
       typecheck-and-tests = stdenv.mkDerivation {
         pname = "nixos-browser-integration-check";
-        version = "0.1.2";
+        version = "0.1.3";
         inherit src bunDeps;
         nativeBuildInputs = [
           bun2nixPkg.hook

@@ -171,8 +171,11 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
         actions: {
           "test.echo": {
             label: "Echo JSON",
+            contextLabel: "Echo Link",
             description: "Echoes article title",
             input: "extracted-article",
+            contexts: ["link"],
+            notifyTag: "test-echo",
             command: [
               process.execPath,
               "-e",
@@ -201,8 +204,11 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
           {
             id: "test.echo",
             label: "Echo JSON",
+            contextLabel: "Echo Link",
             description: "Echoes article title",
             input: "extracted-article",
+            contexts: ["link"],
+            notifyTag: "test-echo",
           },
         ],
       },

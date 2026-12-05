@@ -48,12 +48,16 @@ export interface ExtractedArticle {
 }
 
 export type ActionInputKind = "none" | "active-tab" | "extracted-article";
+export type ActionContextKind = "link" | "page";
 
 export interface ActionDescriptor {
   id: string;
   label: string;
   description: string;
   input: ActionInputKind;
+  contextLabel?: string;
+  contexts?: ActionContextKind[];
+  notifyTag?: string;
 }
 
 export interface ActionRunResult {

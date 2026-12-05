@@ -11,7 +11,7 @@ import {
   type WireMessage,
   encodeNdjson,
 } from "../shared/protocol";
-import { listActionDescriptors, runConfiguredAction } from "./actions";
+import { listActionDescriptors, runConfiguredAction, runHostNotification } from "./actions";
 
 interface SocketClientData {
   decoder: NdjsonDecoder;
@@ -189,6 +189,35 @@ export class NativeBridgeHost {
         result: {
           actions: listActionDescriptors(this.actionsConfigPath),
         },
+      };
+    }
+
+    if (req.method === "host.notify") {
+      const summary = typeof req.params?.summary === "string" ? req.params.summary.trim() : "";
+      if (!summary) {
+        return {
+          type: "response",
+          id: req.id,
+          ok: false,
+          error: { code: "INVALID_PARAMS", message: "summary is required." },
+        };
+      }
+      const res = await runHostNotification(
+        {
+          summary,
+          body: typeof req.params?.body === "string" ? req.params.body : undefined,
+          urgency: typeof req.params?.urgency === "string" ? req.params.urgency : undefined,
+          timeoutMs: typeof req.params?.timeoutMs === "number" ? req.params.timeoutMs : undefined,
+          syncTag: typeof req.params?.syncTag === "string" ? req.params.syncTag : undefined,
+          transient: Boolean(req.params?.transient),
+        },
+        this.actionsConfigPath,
+      );
+      return {
+        type: "response",
+        id: req.id,
+        ok: true,
+        result: res,
       };
     }
 

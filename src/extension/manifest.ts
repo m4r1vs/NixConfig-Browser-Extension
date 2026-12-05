@@ -7,7 +7,7 @@ import {
   NATIVE_HOST_NAME,
 } from "../shared/constants";
 
-const COMMON_PERMISSIONS = ["tabs", "scripting", "nativeMessaging", "alarms"];
+const COMMON_PERMISSIONS = ["tabs", "scripting", "nativeMessaging", "alarms", "contextMenus"];
 const COMMON_HOST_PERMISSIONS = ["http://*/*", "https://*/*"];
 
 const COMMON_ICONS = {
