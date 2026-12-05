@@ -52,6 +52,7 @@ async function extractCurrentDocument() {
         site,
         domain: (parsed.domain || domain).trim().replace(/^www\./, ""),
         description: (parsed.description || "").trim(),
+        image: (parsed.image || "").trim(),
         lang,
         wordCount: typeof parsed.wordCount === "number" ? parsed.wordCount : 0,
         extractedAt: new Date().toISOString(),

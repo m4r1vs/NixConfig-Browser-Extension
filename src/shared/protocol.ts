@@ -40,6 +40,7 @@ export interface ExtractedArticle {
   site: string;
   domain: string;
   description: string;
+  image: string;
   lang: string;
   wordCount: number;
   browser: BrowserKind;
