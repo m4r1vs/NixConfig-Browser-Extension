@@ -17,9 +17,24 @@ async function runExtractionInTab(
   tabId: number,
   browser: ExtractedArticle["browser"],
 ): Promise<ExtractedArticle> {
-  const results = await ext.scripting.executeScript({
+  await ext.scripting.executeScript({
     target: { tabId },
     files: ["content/extract.js"],
+  });
+
+  const results = await ext.scripting.executeScript({
+    target: { tabId },
+    func: () => {
+      const fn = (
+        globalThis as unknown as {
+          __nixosIntegrationExtract?: () => Promise<unknown>;
+        }
+      ).__nixosIntegrationExtract;
+      if (typeof fn !== "function") {
+        return { ok: false, error: "Extractor function was not registered in tab." };
+      }
+      return fn();
+    },
   });
 
   const payload = results?.[0]?.result as RawContentExtraction | undefined;

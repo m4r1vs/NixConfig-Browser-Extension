@@ -71,5 +71,11 @@ async function extractCurrentDocument() {
   }
 }
 
-// `scripting.executeScript` captures the final evaluated expression (including Promises).
-extractCurrentDocument();
+// Register on the isolated content-script global so background can invoke it via
+// `scripting.executeScript({ func })` and receive the awaited Promise reliably across
+// Firefox and Chromium MV3 regardless of bundler IIFE wrapping.
+(
+  globalThis as unknown as {
+    __nixosIntegrationExtract?: typeof extractCurrentDocument;
+  }
+).__nixosIntegrationExtract = extractCurrentDocument;
