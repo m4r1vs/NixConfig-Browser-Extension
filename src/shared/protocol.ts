@@ -1,4 +1,5 @@
 import { MAX_NATIVE_MESSAGE_BYTES } from "./constants";
+import type { PrivacyConfig } from "./privacy";
 
 export type BrowserKind = "zen" | "firefox" | "helium" | "chromium" | "unknown";
 
@@ -10,12 +11,21 @@ export interface BrowserMeta {
   features: string[];
 }
 
+export interface ActiveTabSummary {
+  id: number;
+  windowId: number;
+  url: string;
+  title: string;
+}
+
 export interface BrowserInstanceInfo extends BrowserMeta {
   pid: number;
+  browserPid?: number;
   socketPath: string;
   focused: boolean;
   lastFocusedAt: number;
   connectedAt: number;
+  activeTab: ActiveTabSummary | null;
 }
 
 export interface TabInfo {
@@ -24,9 +34,17 @@ export interface TabInfo {
   url: string;
   title: string;
   active: boolean;
+  visible?: boolean;
   pinned: boolean;
   incognito: boolean;
   isHttp: boolean;
+  discarded: boolean;
+  audible: boolean;
+  muted: boolean;
+  status?: string;
+  groupId?: number;
+  containerId?: string;
+  containerName?: string;
   browser: BrowserKind;
   lastAccessed?: number;
 }
@@ -47,8 +65,127 @@ export interface ExtractedArticle {
   extractedAt: string;
 }
 
-export type ActionInputKind = "none" | "active-tab" | "extracted-article";
-export type ActionContextKind = "link" | "page";
+export type PageReadMode =
+  | "auto"
+  | "article"
+  | "text"
+  | "viewport"
+  | "selection"
+  | "links"
+  | "media";
+
+export interface PageSelectionInfo {
+  text: string;
+  context: string;
+}
+
+export interface PageViewportInfo {
+  scrollY: number;
+  scrollHeight: number;
+  viewportHeight: number;
+  percent: number;
+}
+
+export interface PageLinkInfo {
+  text: string;
+  href: string;
+}
+
+export interface PageHeadingInfo {
+  level: number;
+  text: string;
+}
+
+export interface MediaPlaybackInfo {
+  currentTime: number;
+  formattedTime: string;
+  duration: number;
+  paused: boolean;
+  title?: string;
+  chapter?: string;
+  videoId?: string;
+  url: string;
+}
+
+export interface PageReadResult {
+  tabId: number;
+  windowId: number;
+  browser: BrowserKind;
+  url: string;
+  canonicalUrl?: string;
+  title: string;
+  mode: PageReadMode;
+  extractedMode: string;
+  containerId?: string;
+  containerName?: string;
+  contentType: string;
+  isPdf: boolean;
+  pdfBase64?: string | null;
+  pdfBytes?: number | null;
+  markdown: string;
+  text: string;
+  selection?: PageSelectionInfo | null;
+  viewport?: PageViewportInfo | null;
+  links?: PageLinkInfo[];
+  headings?: PageHeadingInfo[];
+  media?: MediaPlaybackInfo | null;
+  author: string;
+  published: string;
+  site: string;
+  domain: string;
+  description: string;
+  wordCount: number;
+  truncated: boolean;
+  extractedAt: string;
+}
+
+export interface TabSearchMatch {
+  tab: TabInfo;
+  matchedIn: ("title" | "url" | "content")[];
+  snippet?: string;
+}
+
+export interface ScreenshotResult {
+  tabId: number;
+  windowId: number;
+  browser: BrowserKind;
+  url: string;
+  title: string;
+  mimeType: "image/png";
+  dataBase64: string;
+}
+
+export interface HistoryEntry {
+  url: string;
+  title: string;
+  lastVisitTime: number;
+  visitCount: number;
+  browser: BrowserKind;
+}
+
+export interface HistoryVisit {
+  visitTime: number;
+  transition: string;
+}
+
+export interface DiagnosticErrorEntry {
+  timestamp: number;
+  tabId: number;
+  browser: BrowserKind;
+  pageUrl: string;
+  kind: "console" | "network";
+  level: "error" | "warn";
+  message: string;
+  source?: string;
+  url?: string;
+  method?: string;
+  resourceType?: string;
+  statusCode?: number;
+  error?: string;
+}
+
+export type ActionInputKind = "none" | "active-tab" | "extracted-article" | "page-context";
+export type ActionContextKind = "link" | "page" | "selection";
 
 export interface ActionDescriptor {
   id: string;
@@ -57,7 +194,23 @@ export interface ActionDescriptor {
   input: ActionInputKind;
   contextLabel?: string;
   contexts?: ActionContextKind[];
+  showInPopup?: boolean;
   notifyTag?: string;
+}
+
+export interface PageContextPayload {
+  contextKind: "page" | "selection" | "link";
+  browser: BrowserKind;
+  tabId: number;
+  windowId: number;
+  url: string;
+  title: string;
+  containerName?: string;
+  selectionText?: string;
+  selectionContext?: string;
+  linkUrl?: string;
+  markdown?: string;
+  text?: string;
 }
 
 export interface ActionRunResult {
@@ -103,12 +256,25 @@ export type BridgeEvent =
       meta: BrowserMeta;
       focused: boolean;
       lastFocusedAt: number;
+      activeTab?: ActiveTabSummary | null;
     }
   | {
       type: "event";
       event: "focus";
       focused: boolean;
       lastFocusedAt: number;
+    }
+  | {
+      type: "event";
+      event: "active-tab";
+      tab: ActiveTabSummary | null;
+    }
+  | {
+      type: "event";
+      event: "host-identity";
+      browser: BrowserKind;
+      browserName: string;
+      privacyConfig?: PrivacyConfig;
     };
 
 export type WireMessage = RpcRequest | RpcResponse | BridgeEvent;
@@ -123,6 +289,29 @@ export function isHttpUrl(url: string | undefined | null): boolean {
   } catch {
     return false;
   }
+}
+
+export interface ParsedTabRef {
+  browser?: string;
+  tabId: number;
+}
+
+export function parseTabRef(ref: string): ParsedTabRef | null {
+  const trimmed = ref.trim();
+  if (!trimmed) return null;
+  const colonIdx = trimmed.indexOf(":");
+  if (colonIdx !== -1) {
+    const browser = trimmed.slice(0, colonIdx).trim().toLowerCase();
+    const idPart = trimmed.slice(colonIdx + 1).trim();
+    if (!browser || !/^\d+$/.test(idPart)) return null;
+    const tabId = Number(idPart);
+    if (!Number.isSafeInteger(tabId) || tabId < 0) return null;
+    return { browser, tabId };
+  }
+  if (!/^\d+$/.test(trimmed)) return null;
+  const tabId = Number(trimmed);
+  if (!Number.isSafeInteger(tabId) || tabId < 0) return null;
+  return { tabId };
 }
 
 // --- Native Messaging 4-byte Little-Endian Length-Prefixed Framing ---

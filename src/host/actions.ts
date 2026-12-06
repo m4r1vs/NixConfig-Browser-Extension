@@ -27,13 +27,19 @@ interface RawActionsFile {
       command?: unknown;
       input?: unknown;
       contexts?: unknown;
+      showInPopup?: unknown;
       notifyTag?: unknown;
     }
   >;
 }
 
-const VALID_INPUTS = new Set<ActionInputKind>(["none", "active-tab", "extracted-article"]);
-const VALID_CONTEXTS = new Set<ActionContextKind>(["link", "page"]);
+const VALID_INPUTS = new Set<ActionInputKind>([
+  "none",
+  "active-tab",
+  "extracted-article",
+  "page-context",
+]);
+const VALID_CONTEXTS = new Set<ActionContextKind>(["link", "page", "selection"]);
 
 export function loadActionsConfig(
   configPath: string = resolveActionsConfigPath(),
@@ -74,9 +80,11 @@ export function loadActionsConfig(
     const input: ActionInputKind = VALID_INPUTS.has(rawInput) ? rawInput : "none";
     const contexts = Array.isArray(entry.contexts)
       ? entry.contexts.filter(
-          (c): c is ActionContextKind => typeof c === "string" && VALID_CONTEXTS.has(c as ActionContextKind),
+          (c): c is ActionContextKind =>
+            typeof c === "string" && VALID_CONTEXTS.has(c as ActionContextKind),
         )
       : [];
+    const showInPopup = typeof entry.showInPopup === "boolean" ? entry.showInPopup : true;
     const command = Array.isArray(entry.command)
       ? entry.command.filter((c): c is string => typeof c === "string" && c.length > 0)
       : [];
@@ -87,6 +95,7 @@ export function loadActionsConfig(
       label,
       description,
       input,
+      showInPopup,
       ...(contextLabel ? { contextLabel } : {}),
       ...(contexts.length > 0 ? { contexts } : {}),
       ...(notifyTag ? { notifyTag } : {}),
@@ -105,11 +114,12 @@ export function loadConfiguredActions(
 
 export function listActionDescriptors(configPath?: string): ActionDescriptor[] {
   return Array.from(loadConfiguredActions(configPath).values()).map(
-    ({ id, label, description, input, contextLabel, contexts, notifyTag }) => ({
+    ({ id, label, description, input, contextLabel, contexts, showInPopup, notifyTag }) => ({
       id,
       label,
       description,
       input,
+      showInPopup: showInPopup !== false,
       ...(contextLabel ? { contextLabel } : {}),
       ...(contexts && contexts.length > 0 ? { contexts } : {}),
       ...(notifyTag ? { notifyTag } : {}),

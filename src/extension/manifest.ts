@@ -4,11 +4,23 @@ import {
   EXTENSION_NAME,
   EXTENSION_VERSION,
   FIREFOX_ADDON_ID,
+  LOOPBACK_CONTENT_MATCHES,
   NATIVE_HOST_NAME,
 } from "../shared/constants";
 
-const COMMON_PERMISSIONS = ["tabs", "scripting", "nativeMessaging", "alarms", "contextMenus"];
-const COMMON_HOST_PERMISSIONS = ["http://*/*", "https://*/*"];
+const COMMON_PERMISSIONS = [
+  "tabs",
+  "scripting",
+  "nativeMessaging",
+  "alarms",
+  "contextMenus",
+  "history",
+  "webRequest",
+];
+
+const FIREFOX_EXTRA_PERMISSIONS = ["contextualIdentities", "cookies"];
+
+const COMMON_HOST_PERMISSIONS = ["http://*/*", "https://*/*", "<all_urls>"];
 
 const COMMON_ICONS = {
   "16": "icons/icon-16.png",
@@ -22,14 +34,20 @@ const COMMON_ACTION = {
   default_icon: COMMON_ICONS,
 };
 
-const COMMON_COMMANDS = {
-  "run-primary-action": {
-    suggested_key: {
-      default: "Alt+Shift+R",
-    },
-    description: "Run primary NixOS Integration action on the current tab",
+const COMMON_CONTENT_SCRIPTS = [
+  {
+    matches: [...LOOPBACK_CONTENT_MATCHES],
+    js: ["content/localhost-hook.js"],
+    run_at: "document_start",
+    world: "MAIN",
   },
-};
+  {
+    matches: [...LOOPBACK_CONTENT_MATCHES],
+    js: ["content/localhost-relay.js"],
+    run_at: "document_start",
+    world: "ISOLATED",
+  },
+];
 
 export function buildFirefoxManifest(): Record<string, unknown> {
   return {
@@ -37,12 +55,12 @@ export function buildFirefoxManifest(): Record<string, unknown> {
     name: EXTENSION_NAME,
     version: EXTENSION_VERSION,
     description:
-      "General-purpose NixOS local integration bridge (active tab inspection, Defuddle extraction, and declarative desktop actions).",
+      "General-purpose NixOS local integration bridge (active tab inspection, Defuddle extraction, read access, diagnostics, and declarative desktop actions).",
     icons: COMMON_ICONS,
     action: COMMON_ACTION,
-    commands: COMMON_COMMANDS,
-    permissions: COMMON_PERMISSIONS,
+    permissions: [...COMMON_PERMISSIONS, ...FIREFOX_EXTRA_PERMISSIONS],
     host_permissions: COMMON_HOST_PERMISSIONS,
+    content_scripts: COMMON_CONTENT_SCRIPTS,
     background: {
       scripts: ["background.js"],
       type: "module",
@@ -50,7 +68,7 @@ export function buildFirefoxManifest(): Record<string, unknown> {
     browser_specific_settings: {
       gecko: {
         id: FIREFOX_ADDON_ID,
-        strict_min_version: "121.0",
+        strict_min_version: "128.0",
         data_collection_permissions: {
           required: ["none"],
         },
@@ -65,13 +83,13 @@ export function buildChromiumManifest(): Record<string, unknown> {
     name: EXTENSION_NAME,
     version: EXTENSION_VERSION,
     description:
-      "General-purpose NixOS local integration bridge (active tab inspection, Defuddle extraction, and declarative desktop actions).",
+      "General-purpose NixOS local integration bridge (active tab inspection, Defuddle extraction, read access, diagnostics, and declarative desktop actions).",
     key: CHROMIUM_MANIFEST_KEY,
     icons: COMMON_ICONS,
     action: COMMON_ACTION,
-    commands: COMMON_COMMANDS,
     permissions: COMMON_PERMISSIONS,
     host_permissions: COMMON_HOST_PERMISSIONS,
+    content_scripts: COMMON_CONTENT_SCRIPTS,
     background: {
       service_worker: "background.js",
       type: "module",

@@ -6,6 +6,7 @@ import {
   encodeNativeMessage,
   encodeNdjson,
   isHttpUrl,
+  parseTabRef,
   selectTargetBrowser,
 } from "../src/shared/protocol";
 
@@ -45,7 +46,7 @@ describe("NdjsonDecoder", () => {
   });
 });
 
-describe("isHttpUrl & selectTargetBrowser", () => {
+describe("isHttpUrl, parseTabRef & selectTargetBrowser", () => {
   test("validates HTTP(S) URLs strictly", () => {
     expect(isHttpUrl("https://www.nytimes.com/2026/12/03/test.html")).toBe(true);
     expect(isHttpUrl("http://localhost:8080/a")).toBe(true);
@@ -55,30 +56,44 @@ describe("isHttpUrl & selectTargetBrowser", () => {
     expect(isHttpUrl("https://example.com/\nbad")).toBe(false);
   });
 
+  test("parses qualified and bare tab refs", () => {
+    expect(parseTabRef("zen:42")).toEqual({ browser: "zen", tabId: 42 });
+    expect(parseTabRef("HELIUM:1089")).toEqual({ browser: "helium", tabId: 1089 });
+    expect(parseTabRef("17")).toEqual({ tabId: 17 });
+    expect(parseTabRef("zen:-1")).toBeNull();
+    expect(parseTabRef("zen:abc")).toBeNull();
+    expect(parseTabRef(":42")).toBeNull();
+    expect(parseTabRef("")).toBeNull();
+  });
+
   test("prefers focused browser, then most recently focused, then explicit filter", () => {
     const zen: BrowserInstanceInfo = {
       browser: "zen",
-      browserName: "Zen",
+      browserName: "Zen Browser",
       version: "1.25b",
-      extensionVersion: "0.1.0",
-      features: ["core", "extract"],
+      extensionVersion: "0.2.0",
+      features: ["core", "extract", "read"],
       pid: 100,
+      browserPid: 99,
       socketPath: "/tmp/zen.sock",
       focused: false,
       lastFocusedAt: 2000,
       connectedAt: 1000,
+      activeTab: null,
     };
     const helium: BrowserInstanceInfo = {
       browser: "helium",
       browserName: "Helium",
       version: "0.22",
-      extensionVersion: "0.1.0",
-      features: ["core", "extract"],
+      extensionVersion: "0.2.0",
+      features: ["core", "extract", "read"],
       pid: 200,
+      browserPid: 199,
       socketPath: "/tmp/helium.sock",
       focused: true,
       lastFocusedAt: 1500,
       connectedAt: 1100,
+      activeTab: null,
     };
 
     expect(selectTargetBrowser([zen, helium])?.browser).toBe("helium");

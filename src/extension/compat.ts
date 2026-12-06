@@ -1,12 +1,33 @@
 import { EXTENSION_VERSION } from "../shared/constants";
 import type { BrowserKind, BrowserMeta } from "../shared/protocol";
 
+export interface ContextualIdentity {
+  cookieStoreId: string;
+  name: string;
+  color: string;
+  icon: string;
+}
+
+interface ContextualIdentitiesApi {
+  query: (details: Record<string, unknown>) => Promise<ContextualIdentity[]>;
+  onCreated?: { addListener: (cb: (info: { contextualIdentity: ContextualIdentity }) => void) => void };
+  onUpdated?: { addListener: (cb: (info: { contextualIdentity: ContextualIdentity }) => void) => void };
+  onRemoved?: { addListener: (cb: (info: { contextualIdentity: ContextualIdentity }) => void) => void };
+}
+
 // Minimal cross-browser WebExtension API surface that works identically on
 // Firefox/Zen (`globalThis.browser`) and Chromium/Helium (`globalThis.chrome`).
-type BrowserNamespace = typeof chrome & {
+export type BrowserNamespace = typeof chrome & {
   runtime: typeof chrome.runtime & {
     getBrowserInfo?: () => Promise<{ name?: string; vendor?: string; version?: string }>;
   };
+  tabs: typeof chrome.tabs & {
+    captureTab?: (
+      tabId?: number,
+      options?: { format?: "png" | "jpeg"; quality?: number },
+    ) => Promise<string>;
+  };
+  contextualIdentities?: ContextualIdentitiesApi;
 };
 
 export function getWebExtApi(): BrowserNamespace {
@@ -56,7 +77,7 @@ export async function detectBrowserMeta(features: string[]): Promise<BrowserMeta
       browser = "helium";
       browserName = "Helium";
     } else if (combined.includes("chrome") || combined.includes("chromium")) {
-      // Helium presents standard Chromium UA unless branded; report helium if identifiable, else chromium.
+      // Helium presents standard Chromium UA unless branded; host OS identity overrides this via `host-identity`.
       browser = "chromium";
       browserName = "Chromium";
     }

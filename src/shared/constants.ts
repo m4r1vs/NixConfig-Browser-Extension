@@ -1,5 +1,5 @@
 export const EXTENSION_NAME = "NixOS Integration";
-export const EXTENSION_VERSION = "0.1.3";
+export const EXTENSION_VERSION = "0.2.0";
 export const NATIVE_HOST_NAME = "dev.niveri.nixos_integration";
 export const FIREFOX_ADDON_ID = "nixos-integration@niveri.dev";
 
@@ -12,10 +12,27 @@ export const CHROMIUM_MANIFEST_KEY =
 
 export const BRIDGE_DIR_NAME = "nixos-browser-bridge";
 export const ACTIONS_CONFIG_RELPATH = "nixos-browser-integration/actions.json";
+export const PRIVACY_CONFIG_RELPATH = "nixos-browser-integration/privacy.json";
 
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 export const DEFAULT_EXTRACT_URL_TIMEOUT_MS = 30_000;
 export const DEFAULT_EXTRACT_URL_SETTLE_MS = 800;
+
+export const MAX_PDF_BYTES = 16 * 1024 * 1024;
+export const MAX_DIAGNOSTIC_ENTRIES_PER_KIND = 200;
+
+export const LOOPBACK_CONTENT_MATCHES = [
+  "http://localhost/*",
+  "https://localhost/*",
+  "http://*.localhost/*",
+  "https://*.localhost/*",
+  "http://127.0.0.1/*",
+  "https://127.0.0.1/*",
+  "http://[::1]/*",
+  "https://[::1]/*",
+] as const;
+
+export const DIAGNOSTICS_CHANNEL_TAG = "__nixos_integration_diag_v1__";
 
 // Firefox limits host -> extension Native Messaging frames to 1 MiB.
 // Keep our own guard generous for extension -> host (up to 32 MiB) while warning/guarding appropriately.

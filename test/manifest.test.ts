@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import {
   CHROMIUM_EXTENSION_ID,
   CHROMIUM_MANIFEST_KEY,
+  EXTENSION_VERSION,
   FIREFOX_ADDON_ID,
+  LOOPBACK_CONTENT_MATCHES,
   NATIVE_HOST_NAME,
 } from "../src/shared/constants";
 import {
@@ -25,28 +27,90 @@ function deriveChromiumExtensionId(base64SpkiKey: string): string {
 }
 
 describe("Extension & Native Messaging manifests", () => {
+  test("Version is 0.2.0", () => {
+    expect(EXTENSION_VERSION).toBe("0.2.0");
+  });
+
   test("Chromium pinned key hashes to exact CHROMIUM_EXTENSION_ID", () => {
     expect(deriveChromiumExtensionId(CHROMIUM_MANIFEST_KEY)).toBe(CHROMIUM_EXTENSION_ID);
   });
 
-  test("Firefox manifest includes gecko ID and scripts background", () => {
+  test("Firefox manifest includes gecko ID, min version 128.0, container permissions, loopback content scripts, and no commands", () => {
     const manifest = buildFirefoxManifest();
     expect(manifest.manifest_version).toBe(3);
-    expect(
-      (manifest.browser_specific_settings as { gecko: { id: string } }).gecko.id,
-    ).toBe(FIREFOX_ADDON_ID);
-    expect((manifest.background as { scripts: string[] }).scripts).toEqual(["background.js"]);
-    expect(manifest.permissions as string[]).toContain("contextMenus");
+    expect(manifest.version).toBe("0.2.0");
+    expect(manifest.commands).toBeUndefined();
     expect(manifest.key).toBeUndefined();
+
+    const gecko = (
+      manifest.browser_specific_settings as {
+        gecko: { id: string; strict_min_version: string };
+      }
+    ).gecko;
+    expect(gecko.id).toBe(FIREFOX_ADDON_ID);
+    expect(gecko.strict_min_version).toBe("128.0");
+
+    expect((manifest.background as { scripts: string[] }).scripts).toEqual(["background.js"]);
+
+    const perms = manifest.permissions as string[];
+    expect(perms).toContain("contextMenus");
+    expect(perms).toContain("history");
+    expect(perms).toContain("webRequest");
+    expect(perms).toContain("contextualIdentities");
+    expect(perms).toContain("cookies");
+
+    const hostPerms = manifest.host_permissions as string[];
+    expect(hostPerms).toContain("<all_urls>");
+
+    const scripts = manifest.content_scripts as Array<{
+      matches: string[];
+      js: string[];
+      run_at: string;
+      world: string;
+    }>;
+    expect(scripts).toHaveLength(2);
+    expect(scripts[0]).toEqual({
+      matches: [...LOOPBACK_CONTENT_MATCHES],
+      js: ["content/localhost-hook.js"],
+      run_at: "document_start",
+      world: "MAIN",
+    });
+    expect(scripts[1]).toEqual({
+      matches: [...LOOPBACK_CONTENT_MATCHES],
+      js: ["content/localhost-relay.js"],
+      run_at: "document_start",
+      world: "ISOLATED",
+    });
   });
 
-  test("Chromium manifest includes pinned key and service_worker background", () => {
+  test("Chromium manifest includes pinned key, service_worker, <all_urls>, loopback content scripts, no Firefox-only permissions, and no commands", () => {
     const manifest = buildChromiumManifest();
     expect(manifest.manifest_version).toBe(3);
+    expect(manifest.version).toBe("0.2.0");
     expect(manifest.key).toBe(CHROMIUM_MANIFEST_KEY);
+    expect(manifest.commands).toBeUndefined();
     expect((manifest.background as { service_worker: string }).service_worker).toBe(
       "background.js",
     );
+
+    const perms = manifest.permissions as string[];
+    expect(perms).toContain("history");
+    expect(perms).toContain("webRequest");
+    expect(perms).not.toContain("contextualIdentities");
+    expect(perms).not.toContain("cookies");
+
+    const hostPerms = manifest.host_permissions as string[];
+    expect(hostPerms).toContain("<all_urls>");
+
+    const scripts = manifest.content_scripts as Array<{
+      matches: string[];
+      js: string[];
+      run_at: string;
+      world: string;
+    }>;
+    expect(scripts).toHaveLength(2);
+    expect(scripts[0]?.world).toBe("MAIN");
+    expect(scripts[1]?.world).toBe("ISOLATED");
   });
 
   test("Native host manifests reference matching extension IDs", () => {

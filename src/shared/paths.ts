@@ -1,6 +1,10 @@
 import os from "node:os";
 import path from "node:path";
-import { ACTIONS_CONFIG_RELPATH, BRIDGE_DIR_NAME } from "./constants";
+import {
+  ACTIONS_CONFIG_RELPATH,
+  BRIDGE_DIR_NAME,
+  PRIVACY_CONFIG_RELPATH,
+} from "./constants";
 
 export function resolveBridgeDir(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.NIXOS_BROWSER_BRIDGE_DIR?.trim();
@@ -16,4 +20,11 @@ export function resolveActionsConfigPath(env: NodeJS.ProcessEnv = process.env): 
   if (override) return override;
   const xdgConfig = env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config");
   return path.join(xdgConfig, ACTIONS_CONFIG_RELPATH);
+}
+
+export function resolvePrivacyConfigPath(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.NIXOS_BROWSER_PRIVACY_CONFIG?.trim();
+  if (override) return override;
+  const xdgConfig = env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config");
+  return path.join(xdgConfig, PRIVACY_CONFIG_RELPATH);
 }

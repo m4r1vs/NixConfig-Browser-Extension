@@ -138,14 +138,23 @@ async function buildExtensionTarget(target: "firefox" | "chromium"): Promise<voi
     sourcemap: "none",
   });
 
-  await bundleOrFail({
-    entrypoints: [path.join(ROOT, "src/extension/content/extract.ts")],
-    outdir: path.join(outDir, "content"),
-    target: "browser",
-    format: "iife",
-    minify: true,
-    sourcemap: "none",
-  });
+  const contentScripts = [
+    "src/extension/content/extract.ts",
+    "src/extension/content/read.ts",
+    "src/extension/content/localhost-hook.ts",
+    "src/extension/content/localhost-relay.ts",
+  ];
+
+  for (const script of contentScripts) {
+    await bundleOrFail({
+      entrypoints: [path.join(ROOT, script)],
+      outdir: path.join(outDir, "content"),
+      target: "browser",
+      format: "iife",
+      minify: true,
+      sourcemap: "none",
+    });
+  }
 
   await bundleOrFail({
     entrypoints: [path.join(ROOT, "src/extension/popup/popup.ts")],

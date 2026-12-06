@@ -5,11 +5,15 @@ import { resolveBridgeDir } from "../shared/paths";
 import {
   type BrowserInstanceInfo,
   NdjsonDecoder,
+  type ParsedTabRef,
   type RpcRequest,
   type RpcResponse,
   encodeNdjson,
+  parseTabRef,
   selectTargetBrowser,
 } from "../shared/protocol";
+
+export { parseTabRef, type ParsedTabRef };
 
 export class BridgeClientError extends Error {
   readonly code: string;
@@ -183,4 +187,63 @@ export async function callActiveBrowser(
     options.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,
   );
   return { target, result };
+}
+
+export type BrowserCallOutcome =
+  | { target: BrowserInstanceInfo; ok: true; result: unknown }
+  | { target: BrowserInstanceInfo; ok: false; error: BridgeClientError };
+
+export async function callAllBrowsers(
+  method: string,
+  params: Record<string, unknown> = {},
+  options: {
+    browser?: string;
+    bridgeDir?: string;
+    timeoutMs?: number;
+  } = {},
+): Promise<BrowserCallOutcome[]> {
+  const instances = await discoverBrowsers(options.bridgeDir);
+  let targets = instances;
+  if (options.browser) {
+    const wanted = options.browser.trim().toLowerCase();
+    targets = instances.filter(
+      (i) => i.browser.toLowerCase() === wanted || i.browserName.toLowerCase().includes(wanted),
+    );
+    if (targets.length === 0 && instances.length > 0) {
+      const avail = instances.map((i) => i.browser).join(", ");
+      throw new BridgeClientError(
+        "BROWSER_NOT_FOUND",
+        `No connected '${options.browser}' browser found (connected: ${avail}).`,
+      );
+    }
+  }
+
+  if (targets.length === 0) {
+    throw new BridgeClientError(
+      "NO_BRIDGE",
+      "No running browser with the NixOS Integration extension is connected.",
+    );
+  }
+
+  targets.sort((a, b) => {
+    if (a.focused !== b.focused) return a.focused ? -1 : 1;
+    if (a.lastFocusedAt !== b.lastFocusedAt) return b.lastFocusedAt - a.lastFocusedAt;
+    return a.pid - b.pid;
+  });
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
+  return Promise.all(
+    targets.map(async (target): Promise<BrowserCallOutcome> => {
+      try {
+        const result = await callSocketRpc(target.socketPath, method, params, timeoutMs);
+        return { target, ok: true, result };
+      } catch (err) {
+        const error =
+          err instanceof BridgeClientError
+            ? err
+            : new BridgeClientError("RPC_ERROR", err instanceof Error ? err.message : String(err));
+        return { target, ok: false, error };
+      }
+    }),
+  );
 }

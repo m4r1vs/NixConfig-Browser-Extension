@@ -1,6 +1,8 @@
 import { DEFAULT_RPC_TIMEOUT_MS, EXTENSION_VERSION, NATIVE_HOST_NAME } from "../shared/constants";
+import { isLoopbackUrl } from "../shared/privacy";
 import type {
   ActionDescriptor,
+  ActiveTabSummary,
   BridgeEvent,
   BrowserMeta,
   RpcRequest,
@@ -11,18 +13,35 @@ import { detectBrowserMeta, ext } from "./compat";
 import {
   actionsFeature,
   invokeHostAction,
-  invokeHostActionOnLink,
+  invokeHostActionFromMenu,
   listHostActions,
   parseActionMenuId,
   syncContextMenus,
 } from "./features/actions";
-import { coreFeature, getActiveTab } from "./features/core";
+import {
+  coreFeature,
+  getActiveTab,
+  initContainerCache,
+  setPrivacyConfig,
+  setTrackedFocusedWindowId,
+  toActiveTabSummary,
+} from "./features/core";
+import {
+  diagnosticsFeature,
+  initDiagnosticsListeners,
+  recordConsoleDiagnostic,
+} from "./features/diagnostics";
 import { extractFeature } from "./features/extract";
+import { historyFeature } from "./features/history";
+import { initPdfTracking, readFeature } from "./features/read";
 import { type FeatureContext, RpcRouter } from "./router";
 
 const router = new RpcRouter();
 router.register(coreFeature);
 router.register(extractFeature);
+router.register(readFeature);
+router.register(historyFeature);
+router.register(diagnosticsFeature);
 router.register(actionsFeature);
 
 let browserMeta: BrowserMeta = {
@@ -39,6 +58,8 @@ let reconnectAttempt = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let isWindowFocused = true;
 let lastFocusedAt = Date.now();
+let lastFocusedWindowId: number | null = null;
+let lastSentActiveTabKey = "";
 
 interface PendingHostCall {
   resolve: (value: unknown) => void;
@@ -61,6 +82,34 @@ function sendEvent(event: BridgeEvent): void {
   } catch {
     // Port closed; onDisconnect handler will trigger reconnect.
   }
+}
+
+async function computeActiveTabSummary(
+  focusedWindowId: number | null = lastFocusedWindowId,
+): Promise<ActiveTabSummary | null> {
+  try {
+    const tab = await getActiveTab(browserMeta.browser, { focusedWindowId });
+    return toActiveTabSummary(tab);
+  } catch {
+    return null;
+  }
+}
+
+async function pushActiveTab(
+  focusedWindowId: number | null = lastFocusedWindowId,
+  force = false,
+): Promise<void> {
+  const summary = await computeActiveTabSummary(focusedWindowId);
+  const key = summary
+    ? `${summary.id}|${summary.windowId}|${summary.url}|${summary.title}`
+    : "null";
+  if (!force && key === lastSentActiveTabKey) return;
+  lastSentActiveTabKey = key;
+  sendEvent({
+    type: "event",
+    event: "active-tab",
+    tab: summary,
+  });
 }
 
 function callHost(
@@ -121,6 +170,20 @@ async function handleNativeMessage(raw: unknown): Promise<void> {
   const msg = raw as WireMessage;
   if (!msg || typeof msg !== "object") return;
 
+  if (msg.type === "event" && msg.event === "host-identity") {
+    browserMeta = {
+      ...browserMeta,
+      browser: msg.browser,
+      browserName: msg.browserName,
+    };
+    if (msg.privacyConfig) {
+      setPrivacyConfig(msg.privacyConfig);
+    }
+    // Re-evaluate and push active tab under any updated privacy policy.
+    void pushActiveTab(lastFocusedWindowId, true);
+    return;
+  }
+
   if (msg.type === "response" && typeof msg.id === "string") {
     const pending = pendingHostCalls.get(msg.id);
     if (!pending) return;
@@ -151,6 +214,7 @@ function connectNative(): void {
     nativePort = port;
     lastDisconnectError = "";
     reconnectAttempt = 0;
+    lastSentActiveTabKey = "";
 
     port.onMessage.addListener((msg: unknown) => {
       void handleNativeMessage(msg);
@@ -177,6 +241,7 @@ function connectNative(): void {
       lastFocusedAt,
     });
 
+    void pushActiveTab(lastFocusedWindowId, true);
     void syncContextMenus(featureContext);
   } catch (err) {
     lastDisconnectError = err instanceof Error ? err.message : String(err);
@@ -198,28 +263,82 @@ function updateFocus(focused: boolean): void {
   });
 }
 
-// Track browser focus changes so multi-browser selection (Zen + Helium) works
-// without relying on Hyprland / window-manager scraping.
+// Track browser focus and active-tab changes for multi-browser routing and ambient context.
 ext.windows.onFocusChanged.addListener((windowId: number) => {
   const noneId = ext.windows.WINDOW_ID_NONE ?? -1;
-  updateFocus(windowId !== noneId);
-});
-
-ext.tabs.onActivated.addListener(() => {
+  if (windowId === noneId) {
+    updateFocus(false);
+    return;
+  }
+  lastFocusedWindowId = windowId;
+  setTrackedFocusedWindowId(windowId);
   updateFocus(true);
+  void pushActiveTab(windowId);
 });
 
-// Popup & internal extension messaging
-interface PopupRequest {
-  kind: "popup.state" | "popup.runAction" | "popup.reconnect";
+ext.tabs.onActivated.addListener((activeInfo) => {
+  lastFocusedWindowId = activeInfo.windowId;
+  setTrackedFocusedWindowId(activeInfo.windowId);
+  updateFocus(true);
+  void pushActiveTab(activeInfo.windowId);
+});
+
+ext.tabs.onRemoved.addListener((_tabId, removeInfo) => {
+  if (removeInfo.windowId === lastFocusedWindowId) {
+    void pushActiveTab(lastFocusedWindowId);
+  }
+});
+
+ext.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+  if (!tab.active || tab.windowId !== lastFocusedWindowId) {
+    return;
+  }
+  if (
+    changeInfo.url !== undefined ||
+    changeInfo.title !== undefined ||
+    changeInfo.status === "complete"
+  ) {
+    void pushActiveTab(lastFocusedWindowId);
+  }
+});
+
+// Popup & internal content-script messaging
+interface InternalRuntimeMessage {
+  kind: "popup.state" | "popup.runAction" | "popup.reconnect" | "diag.console";
   actionId?: string;
   inputKind?: ActionDescriptor["input"];
+  entry?: {
+    level?: string;
+    message?: string;
+    source?: string;
+    timestamp?: number;
+    pageUrl?: string;
+  };
 }
 
 ext.runtime.onMessage.addListener(
-  (raw: unknown, _sender: chrome.runtime.MessageSender, sendResponse: (res: unknown) => void) => {
-    const req = raw as PopupRequest;
+  (raw: unknown, sender: chrome.runtime.MessageSender, sendResponse: (res: unknown) => void) => {
+    const req = raw as InternalRuntimeMessage;
     if (!req || typeof req !== "object" || typeof req.kind !== "string") {
+      return false;
+    }
+
+    if (req.kind === "diag.console") {
+      const tab = sender.tab;
+      const tabId = tab?.id;
+      const senderUrl = sender.url || tab?.url || "";
+      if (
+        typeof tabId === "number" &&
+        tabId >= 0 &&
+        !tab?.incognito &&
+        isLoopbackUrl(senderUrl) &&
+        req.entry
+      ) {
+        recordConsoleDiagnostic(tabId, browserMeta.browser, {
+          ...req.entry,
+          pageUrl: req.entry.pageUrl || senderUrl,
+        });
+      }
       return false;
     }
 
@@ -237,7 +356,9 @@ ext.runtime.onMessage.addListener(
     if (req.kind === "popup.state") {
       void (async () => {
         if (!nativePort) connectNative();
-        const activeTab = await getActiveTab(browserMeta.browser);
+        const activeTab = await getActiveTab(browserMeta.browser, {
+          focusedWindowId: lastFocusedWindowId,
+        });
         let actions: ActionDescriptor[] = [];
         let hostError = lastDisconnectError;
         if (nativePort) {
@@ -289,26 +410,17 @@ if (ext.alarms) {
   });
 }
 
-// Context menu support (e.g., right-clicking a link -> "Send to reMarkable").
+// Unified context menu handler (reMarkable link extraction + Ask Computer page/selection/link).
 if (ext.contextMenus) {
   ext.contextMenus.onClicked.addListener((info, tab) => {
     const actionId = parseActionMenuId(info.menuItemId);
     if (!actionId) return;
 
-    const cookieStoreId = (tab as (chrome.tabs.Tab & { cookieStoreId?: string }) | undefined)
-      ?.cookieStoreId;
-    const windowId = tab?.windowId;
-
     void (async () => {
       try {
         await ext.action?.setBadgeText?.({ text: "…" });
         await ext.action?.setBadgeBackgroundColor?.({ color: "#3b6ea5" });
-        const result = info.linkUrl
-          ? await invokeHostActionOnLink(featureContext, actionId, info.linkUrl, {
-              cookieStoreId,
-              windowId,
-            })
-          : await invokeHostAction(featureContext, actionId);
+        const result = await invokeHostActionFromMenu(featureContext, actionId, info, tab);
         if (result.ok) {
           await ext.action?.setBadgeText?.({ text: "" });
         } else {
@@ -329,31 +441,20 @@ if (ext.contextMenus) {
   });
 }
 
-// Keyboard shortcut command support (optional default action trigger).
-if (ext.commands) {
-  ext.commands.onCommand.addListener((command: string) => {
-    if (command === "run-primary-action") {
-      void (async () => {
-        try {
-          const actions = await listHostActions(featureContext);
-          const primary = actions[0];
-          if (primary) {
-            await invokeHostAction(featureContext, primary.id, primary.input);
-          }
-        } catch {
-          // Action errors are surfaced via host notification if configured.
-        }
-      })();
-    }
-  });
-}
-
 async function init(): Promise<void> {
+  initContainerCache();
+  initPdfTracking();
+  initDiagnosticsListeners(() => browserMeta.browser);
+
   browserMeta = await detectBrowserMeta(router.listFeatures());
   try {
     const win = await ext.windows.getLastFocused();
     isWindowFocused = Boolean(win?.focused);
     lastFocusedAt = Date.now();
+    if (typeof win?.id === "number" && win.id >= 0 && !win.incognito) {
+      lastFocusedWindowId = win.id;
+      setTrackedFocusedWindowId(win.id);
+    }
   } catch {
     isWindowFocused = true;
     lastFocusedAt = Date.now();

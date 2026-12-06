@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { callActiveBrowser, discoverBrowsers } from "../src/cli/client";
-import { NativeBridgeHost } from "../src/host/bridge";
+import { callActiveBrowser, callAllBrowsers, discoverBrowsers } from "../src/cli/client";
+import { NativeBridgeHost, classifyBrowserProcess } from "../src/host/bridge";
 import type { RpcRequest, WireMessage } from "../src/shared/protocol";
 
 const tempDirs: string[] = [];
@@ -21,19 +21,131 @@ afterEach(() => {
   }
 });
 
+describe("OS browser process classification", () => {
+  test("distinguishes Zen and Helium from Firefox and Chromium", () => {
+    expect(
+      classifyBrowserProcess(".zen-beta-wrapp", "/nix/store/xxx-zen-beta/bin/zen-beta"),
+    ).toEqual({ browser: "zen", browserName: "Zen Browser" });
+    expect(
+      classifyBrowserProcess("helium", "/nix/store/xxx-helium-0.22/bin/helium --load-extension=..."),
+    ).toEqual({ browser: "helium", browserName: "Helium" });
+    expect(classifyBrowserProcess("firefox", "/usr/bin/firefox")).toEqual({
+      browser: "firefox",
+      browserName: "Firefox",
+    });
+    expect(classifyBrowserProcess("chromium", "/usr/bin/chromium")).toEqual({
+      browser: "chromium",
+      browserName: "Chromium",
+    });
+    expect(classifyBrowserProcess("bun", "/nix/store/xxx/bin/bun test")).toBeNull();
+  });
+});
+
 describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
-  test("multiplexes RPC calls, tracks focus across two browsers, and prunes dead sockets", async () => {
+  test("preserves OS browser identity across hello, sends host-identity, and caches sanitized activeTab", async () => {
+    const sockDir = makeTempDir();
+    const sentToExt: WireMessage[] = [];
+
+    const host = new NativeBridgeHost({
+      socketDir: sockDir,
+      pid: 3001,
+      osIdentity: {
+        browser: "zen",
+        browserName: "Zen Browser",
+        browserPid: 4242,
+      },
+      sendNative: (msg) => sentToExt.push(msg),
+    });
+
+    host.start();
+    try {
+      // Simulate Zen's extension reporting "firefox" from runtime.getBrowserInfo()
+      await host.handleNativeMessage({
+        type: "event",
+        event: "hello",
+        meta: {
+          browser: "firefox",
+          browserName: "Firefox",
+          version: "161.0",
+          extensionVersion: "0.2.0",
+          features: ["core", "extract", "read", "history", "diagnostics", "actions"],
+        },
+        focused: true,
+        lastFocusedAt: 5000,
+        activeTab: {
+          id: 42,
+          windowId: 1,
+          url: "https://example.com/docs?token=secret99&section=intro",
+          title: "Docs",
+        },
+      });
+
+      const info = host.getInstanceInfo();
+      expect(info.browser).toBe("zen");
+      expect(info.browserName).toBe("Zen Browser");
+      expect(info.browserPid).toBe(4242);
+      expect(info.version).toBe("161.0");
+      expect(info.activeTab).toEqual({
+        id: 42,
+        windowId: 1,
+        url: "https://example.com/docs?token=REDACTED&section=intro",
+        title: "Docs",
+      });
+
+      // Host must notify extension of authoritative identity.
+      expect(sentToExt).toContainEqual(
+        expect.objectContaining({
+          type: "event",
+          event: "host-identity",
+          browser: "zen",
+          browserName: "Zen Browser",
+        }),
+      );
+
+      // Blocked URL in active-tab event must clear cached activeTab to null.
+      await host.handleNativeMessage({
+        type: "event",
+        event: "active-tab",
+        tab: {
+          id: 43,
+          windowId: 1,
+          url: "https://my.1password.com/vaults",
+          title: "1Password",
+        },
+      });
+      expect(host.getInstanceInfo().activeTab).toBeNull();
+
+      // Normal active-tab event updates cached state via host.info.
+      await host.handleNativeMessage({
+        type: "event",
+        event: "active-tab",
+        tab: {
+          id: 44,
+          windowId: 1,
+          url: "https://nixos.org/manual",
+          title: "NixOS Manual",
+        },
+      });
+      const live = await discoverBrowsers(sockDir, false);
+      expect(live[0]?.browser).toBe("zen");
+      expect(live[0]?.browserPid).toBe(4242);
+      expect(live[0]?.activeTab?.url).toBe("https://nixos.org/manual");
+    } finally {
+      host.stop();
+    }
+  });
+
+  test("multiplexes RPC calls, fans out via callAllBrowsers, tracks focus, and prunes dead sockets", async () => {
     const sockDir = makeTempDir();
     // Drop a stale socket file to verify automatic pruning
     const staleSock = path.join(sockDir, "bridge-999999.sock");
     writeFileSync(staleSock, "");
 
-    const sentZen: WireMessage[] = [];
     const zenHost = new NativeBridgeHost({
       socketDir: sockDir,
       pid: 1001,
+      osIdentity: null,
       sendNative: (msg) => {
-        sentZen.push(msg);
         if (msg.type === "request") {
           const req = msg as RpcRequest;
           queueMicrotask(() => {
@@ -52,6 +164,9 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
                     pinned: false,
                     incognito: false,
                     isHttp: true,
+                    discarded: false,
+                    audible: false,
+                    muted: false,
                     browser: "zen",
                   },
                 },
@@ -65,6 +180,7 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
     const heliumHost = new NativeBridgeHost({
       socketDir: sockDir,
       pid: 1002,
+      osIdentity: null,
       sendNative: (msg) => {
         if (msg.type === "request") {
           const req = msg as RpcRequest;
@@ -84,6 +200,9 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
                     pinned: false,
                     incognito: false,
                     isHttp: true,
+                    discarded: false,
+                    audible: false,
+                    muted: false,
                     browser: "helium",
                   },
                 },
@@ -103,10 +222,10 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
         event: "hello",
         meta: {
           browser: "zen",
-          browserName: "Zen",
+          browserName: "Zen Browser",
           version: "1.25b",
-          extensionVersion: "0.1.0",
-          features: ["core", "extract", "actions"],
+          extensionVersion: "0.2.0",
+          features: ["core", "extract", "read", "actions"],
         },
         focused: false,
         lastFocusedAt: 2000,
@@ -119,8 +238,8 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
           browser: "helium",
           browserName: "Helium",
           version: "0.22.5.1",
-          extensionVersion: "0.1.0",
-          features: ["core", "extract", "actions"],
+          extensionVersion: "0.2.0",
+          features: ["core", "extract", "read", "actions"],
         },
         focused: true,
         lastFocusedAt: 1500,
@@ -129,6 +248,11 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
       const live = await discoverBrowsers(sockDir, true);
       expect(live.length).toBe(2);
       expect(existsSync(staleSock)).toBe(false);
+
+      // Fan-out reaches both connected browsers
+      const all = await callAllBrowsers("tabs.active", {}, { bridgeDir: sockDir });
+      expect(all.length).toBe(2);
+      expect(all.every((o) => o.ok)).toBe(true);
 
       // Helium is focused, so default target picks Helium
       const res1 = await callActiveBrowser("tabs.active", {}, { bridgeDir: sockDir });
@@ -162,7 +286,7 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
     }
   });
 
-  test("handles extension-initiated actions.list and whitelisted actions.run", async () => {
+  test("handles actions.list with showInPopup, selection context, page-context input, and whitelisted actions.run", async () => {
     const dir = makeTempDir();
     const actionsPath = path.join(dir, "actions.json");
     writeFileSync(
@@ -182,6 +306,19 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
               "const input = await new Response(Bun.stdin.stream()).json(); console.log(JSON.stringify({ ok: true, message: 'Got ' + input.title }));",
             ],
           },
+          "hey-computer.ask": {
+            label: "Ask Computer...",
+            contextLabel: "Ask Computer...",
+            description: "Open Ask Computer with page or selection context",
+            input: "page-context",
+            contexts: ["page", "selection", "link"],
+            showInPopup: false,
+            command: [
+              process.execPath,
+              "-e",
+              "const input = await new Response(Bun.stdin.stream()).json(); console.log(JSON.stringify({ ok: true, message: 'Ask ' + input.contextKind }));",
+            ],
+          },
         },
       }),
     );
@@ -190,6 +327,7 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
     const host = new NativeBridgeHost({
       socketDir: dir,
       pid: 2001,
+      osIdentity: null,
       actionsConfigPath: actionsPath,
       sendNative: (msg) => replies.push(msg),
     });
@@ -208,7 +346,16 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
             description: "Echoes article title",
             input: "extracted-article",
             contexts: ["link"],
+            showInPopup: true,
             notifyTag: "test-echo",
+          },
+          {
+            id: "hey-computer.ask",
+            label: "Ask Computer...",
+            contextLabel: "Ask Computer...",
+            input: "page-context",
+            contexts: ["page", "selection", "link"],
+            showInPopup: false,
           },
         ],
       },
@@ -232,16 +379,34 @@ describe("NativeBridgeHost <-> BridgeClient end-to-end", () => {
       },
     });
 
-    // Unregistered actions must be rejected
     await host.handleNativeMessage({
       type: "request",
       id: "r3",
       method: "actions.run",
-      params: { actionId: "evil.arbitrary", payload: {} },
+      params: { actionId: "hey-computer.ask", payload: { contextKind: "selection" } },
     });
     expect(replies[2]).toMatchObject({
       type: "response",
       id: "r3",
+      ok: true,
+      result: {
+        ok: true,
+        actionId: "hey-computer.ask",
+        exitCode: 0,
+        message: "Ask selection",
+      },
+    });
+
+    // Unregistered actions must be rejected
+    await host.handleNativeMessage({
+      type: "request",
+      id: "r4",
+      method: "actions.run",
+      params: { actionId: "evil.arbitrary", payload: {} },
+    });
+    expect(replies[3]).toMatchObject({
+      type: "response",
+      id: "r4",
       ok: true,
       result: {
         ok: false,

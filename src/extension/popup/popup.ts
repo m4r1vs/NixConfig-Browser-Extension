@@ -90,15 +90,16 @@ async function refresh(): Promise<void> {
       return;
     }
 
-    if (state.actions.length === 0) {
+    const visibleActions = state.actions.filter((action) => action.showInPopup !== false);
+    if (visibleActions.length === 0) {
       const msg = document.createElement("div");
       msg.className = "empty";
-      msg.textContent = "Bridge connected. No actions configured in NixOS yet.";
+      msg.textContent = "Bridge connected. No popup actions configured.";
       actionsListEl.appendChild(msg);
       return;
     }
 
-    for (const action of state.actions) {
+    for (const action of visibleActions) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "action-btn";
