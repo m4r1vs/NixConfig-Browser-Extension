@@ -170,17 +170,83 @@ async function ensureFaviconCacheDir() {
   }
 }
 
+const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+function extractBestPngFromIco(bytes) {
+  if (
+    !bytes ||
+    bytes.length < 6 ||
+    bytes[0] !== 0 ||
+    bytes[1] !== 0 ||
+    bytes[2] !== 1 ||
+    bytes[3] !== 0
+  ) {
+    return null;
+  }
+  const count = bytes[4] | (bytes[5] << 8);
+  let best = null;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < count; i++) {
+    const off = 6 + i * 16;
+    if (off + 16 > bytes.length) break;
+    const width = bytes[off] || 256;
+    const size =
+      (bytes[off + 8] |
+        (bytes[off + 9] << 8) |
+        (bytes[off + 10] << 16) |
+        (bytes[off + 11] << 24)) >>>
+      0;
+    const imgOff =
+      (bytes[off + 12] |
+        (bytes[off + 13] << 8) |
+        (bytes[off + 14] << 16) |
+        (bytes[off + 15] << 24)) >>>
+      0;
+    if (size < 8 || imgOff + size > bytes.length) continue;
+
+    let isPng = true;
+    for (let k = 0; k < 8; k++) {
+      if (bytes[imgOff + k] !== PNG_SIG[k]) {
+        isPng = false;
+        break;
+      }
+    }
+    if (!isPng) continue;
+
+    // Prefer smallest PNG >= 32px; otherwise largest PNG < 32px.
+    const score = width >= 32 ? width - 32 : 1000 - width;
+    if (score < bestScore) {
+      bestScore = score;
+      best = bytes.subarray(imgOff, imgOff + size);
+    }
+  }
+  return best;
+}
+
 async function writeFaviconBytes(cacheDir, bytes, ext) {
   if (!cacheDir || !bytes || bytes.byteLength === 0 || !ext) {
     return "";
   }
-  const filePath = PathUtils.join(cacheDir, `${hashBytesHex(bytes)}.${ext}`);
+  let finalBytes = bytes;
+  let finalExt = ext;
+  if (ext === "ico") {
+    const extracted = extractBestPngFromIco(bytes);
+    if (extracted) {
+      finalBytes = extracted;
+      finalExt = "png";
+    }
+  }
+  const filePath = PathUtils.join(
+    cacheDir,
+    `${hashBytesHex(finalBytes)}.${finalExt}`
+  );
   if (writtenIconPaths.has(filePath)) {
     return filePath;
   }
   try {
     if (!(await IOUtils.exists(filePath))) {
-      await IOUtils.write(filePath, bytes);
+      await IOUtils.write(filePath, finalBytes);
     }
     writtenIconPaths.add(filePath);
     return filePath;

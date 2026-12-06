@@ -279,8 +279,19 @@ describe("zenTabs experiment API", () => {
     const windowIdMap = new Map<unknown, number>([[mainWin, 1]]);
 
     const writtenFiles = new Map<string, Uint8Array>();
+    // Build a minimal valid ICO wrapping an embedded 32x32 PNG so we verify ICO->PNG unwrapping
+    const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const fakeIco = new Uint8Array(6 + 16 + fakePng.length);
+    fakeIco[2] = 1; // ICO type
+    fakeIco[4] = 1; // 1 entry
+    fakeIco[6] = 32; // width
+    fakeIco[7] = 32; // height
+    fakeIco[14] = fakePng.length; // size (LE)
+    fakeIco[18] = 22; // image offset = 6 + 16
+    fakeIco.set(fakePng, 22);
+
     const placesFavicons = new Map<string, { rawData: Uint8Array; mimeType: string }>([
-      ["https://docs.meetovo.dev/", { rawData: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), mimeType: "image/png" }],
+      ["https://docs.meetovo.dev/", { rawData: fakeIco, mimeType: "image/x-icon" }],
     ]);
     (renamedPin as unknown as { image: string }).image = "data:image/png;base64,iVBORw0KGgo=";
 
