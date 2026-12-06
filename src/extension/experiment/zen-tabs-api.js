@@ -1,10 +1,25 @@
 "use strict";
 
-/* global ExtensionAPI, Services, ChromeUtils */
+/* global ExtensionAPI, Services, ChromeUtils, Cc, Ci, IOUtils, PathUtils */
 
 const { ExtensionParent } = ChromeUtils.importESModule(
   "resource://gre/modules/ExtensionParent.sys.mjs"
 );
+
+let cachedPlacesUtils = undefined;
+function getPlacesUtils() {
+  if (cachedPlacesUtils !== undefined) {
+    return cachedPlacesUtils;
+  }
+  try {
+    ({ PlacesUtils: cachedPlacesUtils } = ChromeUtils.importESModule(
+      "resource://gre/modules/PlacesUtils.sys.mjs"
+    ));
+  } catch {
+    cachedPlacesUtils = null;
+  }
+  return cachedPlacesUtils;
+}
 
 function getTrackers() {
   const apiGlobal = ExtensionParent?.apiManager?.global;
@@ -12,6 +27,247 @@ function getTrackers() {
     tabTracker: apiGlobal?.tabTracker || null,
     windowTracker: apiGlobal?.windowTracker || null,
   };
+}
+
+const MIME_TO_EXT = {
+  "image/png": "png",
+  "image/svg+xml": "svg",
+  "image/x-icon": "ico",
+  "image/vnd.microsoft.icon": "ico",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+
+const B64_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_LOOKUP = new Int16Array(128).fill(-1);
+for (let i = 0; i < B64_ALPHABET.length; i++) {
+  B64_LOOKUP[B64_ALPHABET.charCodeAt(i)] = i;
+}
+
+function decodeBase64ToBytes(b64) {
+  const clean = b64.replace(/[\r\n\s]+/g, "");
+  if (!clean) return null;
+  const len = clean.length;
+  let padding = 0;
+  if (clean.endsWith("==")) padding = 2;
+  else if (clean.endsWith("=")) padding = 1;
+  const outLen = Math.floor((len * 3) / 4) - padding;
+  if (outLen <= 0) return null;
+  const out = new Uint8Array(outLen);
+  let outIdx = 0;
+  for (let i = 0; i < len; i += 4) {
+    const c0 = clean.charCodeAt(i);
+    const c1 = clean.charCodeAt(i + 1);
+    const c2 = clean.charCodeAt(i + 2);
+    const c3 = clean.charCodeAt(i + 3);
+    const v0 = c0 < 128 ? B64_LOOKUP[c0] : -1;
+    const v1 = c1 < 128 ? B64_LOOKUP[c1] : -1;
+    const v2 = c2 === 61 ? 0 : c2 < 128 ? B64_LOOKUP[c2] : -1;
+    const v3 = c3 === 61 ? 0 : c3 < 128 ? B64_LOOKUP[c3] : -1;
+    if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return null;
+    const triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+    if (outIdx < outLen) out[outIdx++] = (triple >>> 16) & 0xff;
+    if (outIdx < outLen) out[outIdx++] = (triple >>> 8) & 0xff;
+    if (outIdx < outLen) out[outIdx++] = triple & 0xff;
+  }
+  return out;
+}
+
+function encodeUtf8Bytes(str) {
+  const bytes = [];
+  for (let i = 0; i < str.length; i++) {
+    let code = str.charCodeAt(i);
+    if (code < 0x80) {
+      bytes.push(code);
+    } else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const low = str.charCodeAt(++i);
+      code = 0x10000 + (((code & 0x3ff) << 10) | (low & 0x3ff));
+      bytes.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f)
+      );
+    } else {
+      bytes.push(
+        0xe0 | (code >> 12),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f)
+      );
+    }
+  }
+  return new Uint8Array(bytes);
+}
+
+function decodeDataImageUri(uri) {
+  if (typeof uri !== "string") return null;
+  const m = uri.match(/^data:(image\/[a-z0-9.+-]+)((?:;[^,]*)?),([\s\S]*)$/i);
+  if (!m) return null;
+  const mime = m[1].toLowerCase();
+  const ext = MIME_TO_EXT[mime];
+  if (!ext) return null;
+  const params = (m[2] || "").toLowerCase();
+  const payload = m[3] || "";
+  if (!payload) return null;
+  const bytes = params.includes(";base64")
+    ? decodeBase64ToBytes(payload)
+    : encodeUtf8Bytes(decodeURIComponent(payload));
+  if (!bytes || bytes.byteLength === 0) return null;
+  return { bytes, ext };
+}
+
+function hashBytesHex(bytes) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= b + i;
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+}
+
+let faviconCacheDir = null;
+let faviconCacheDirReady = false;
+const iconPathByKey = new Map();
+const writtenIconPaths = new Set();
+
+async function ensureFaviconCacheDir() {
+  if (faviconCacheDirReady && faviconCacheDir) {
+    return faviconCacheDir;
+  }
+  if (typeof IOUtils === "undefined" || typeof PathUtils === "undefined") {
+    return null;
+  }
+  try {
+    let base = "";
+    try {
+      const env = Cc["@mozilla.org/process/environment;1"].getService(
+        Ci.nsIEnvironment
+      );
+      base = env.get("XDG_CACHE_HOME") || "";
+    } catch {
+      base = "";
+    }
+    if (!base) {
+      const home = Services.dirsvc.get("Home", Ci.nsIFile).path;
+      base = PathUtils.join(home, ".cache");
+    }
+    const dir = PathUtils.join(base, "nixos-browser-integration", "favicons");
+    await IOUtils.makeDirectory(dir, { ignoreExisting: true });
+    faviconCacheDir = dir;
+    faviconCacheDirReady = true;
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
+async function writeFaviconBytes(cacheDir, bytes, ext) {
+  if (!cacheDir || !bytes || bytes.byteLength === 0 || !ext) {
+    return "";
+  }
+  const filePath = PathUtils.join(cacheDir, `${hashBytesHex(bytes)}.${ext}`);
+  if (writtenIconPaths.has(filePath)) {
+    return filePath;
+  }
+  try {
+    if (!(await IOUtils.exists(filePath))) {
+      await IOUtils.write(filePath, bytes);
+    }
+    writtenIconPaths.add(filePath);
+    return filePath;
+  } catch {
+    return "";
+  }
+}
+
+async function lookupPlacesFavicon(url) {
+  const places = getPlacesUtils();
+  if (!places?.favicons?.getFaviconForPage || !url || !/^https?:/i.test(url)) {
+    return null;
+  }
+  const candidates = [];
+  try {
+    const pageUri = Services.io.newURI(url);
+    candidates.push(pageUri);
+    if (pageUri.prePath) {
+      const originUrl = `${pageUri.prePath}/`;
+      if (originUrl !== url) {
+        candidates.push(Services.io.newURI(originUrl));
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  for (const uri of candidates) {
+    try {
+      const fav = await places.favicons.getFaviconForPage(uri, 32);
+      if (fav?.rawData?.length) {
+        const mime = (fav.mimeType || "image/png").toLowerCase();
+        const ext = MIME_TO_EXT[mime] || "png";
+        return { bytes: new Uint8Array(fav.rawData), ext };
+      }
+      if (fav?.dataURI?.spec) {
+        const decoded = decodeDataImageUri(fav.dataURI.spec);
+        if (decoded) return decoded;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+async function resolveIconPath(tab, win, url, cacheDir) {
+  if (!cacheDir) {
+    return "";
+  }
+
+  const rawCandidates = [
+    tab.zenStaticIcon,
+    typeof win?.gBrowser?.getIcon === "function" ? win.gBrowser.getIcon(tab) : "",
+    tab.image,
+    tab._zenPinnedInitialState?.image,
+  ];
+
+  let directDataUri = "";
+  for (const cand of rawCandidates) {
+    if (typeof cand === "string" && cand.startsWith("data:image/")) {
+      directDataUri = cand;
+      break;
+    }
+  }
+
+  const cacheKey = directDataUri || url;
+  if (!cacheKey) {
+    return "";
+  }
+  if (iconPathByKey.has(cacheKey)) {
+    return iconPathByKey.get(cacheKey);
+  }
+
+  let decoded = directDataUri ? decodeDataImageUri(directDataUri) : null;
+  if (!decoded && url) {
+    decoded = await lookupPlacesFavicon(url);
+  }
+  if (!decoded) {
+    return "";
+  }
+
+  const filePath = await writeFaviconBytes(cacheDir, decoded.bytes, decoded.ext);
+  if (filePath) {
+    iconPathByKey.set(cacheKey, filePath);
+  }
+  return filePath;
 }
 
 function extractFolderNames(tab) {
@@ -98,7 +354,7 @@ function isPrivateWindow(win) {
   }
 }
 
-function collectPinnedTabsFromWindow(win, trackers) {
+async function collectPinnedTabsFromWindow(win, trackers, cacheDir) {
   if (!win || win.closed || isPrivateWindow(win)) {
     return [];
   }
@@ -129,7 +385,7 @@ function collectPinnedTabsFromWindow(win, trackers) {
 
   const windowId = trackers.windowTracker?.getId?.(win) ?? -1;
   const seen = new Set();
-  const records = [];
+  const entries = [];
 
   for (const tab of rawTabs) {
     if (!tab || seen.has(tab) || tab.closing || !tab.pinned) {
@@ -212,7 +468,7 @@ function collectPinnedTabsFromWindow(win, trackers) {
       isEssential,
       isActiveSpace,
       spaceOrder,
-      orderIndex: records.length,
+      orderIndex: entries.length,
     };
     if (customLabel) rec.customLabel = customLabel;
     if (workspaceId) rec.spaceId = workspaceId;
@@ -220,10 +476,21 @@ function collectPinnedTabsFromWindow(win, trackers) {
     if (spaceIcon) rec.spaceIcon = spaceIcon;
     if (folderPath) rec.folderPath = folderPath;
 
-    records.push(rec);
+    entries.push({ tab, url, rec });
   }
 
-  return records;
+  if (cacheDir && entries.length > 0) {
+    await Promise.all(
+      entries.map(async ({ tab, url, rec }) => {
+        const iconPath = await resolveIconPath(tab, win, url, cacheDir);
+        if (iconPath) {
+          rec.iconPath = iconPath;
+        }
+      })
+    );
+  }
+
+  return entries.map(e => e.rec);
 }
 
 this.zenTabs = class extends ExtensionAPI {
@@ -232,13 +499,23 @@ this.zenTabs = class extends ExtensionAPI {
       zenTabs: {
         async listPinned() {
           const trackers = getTrackers();
+          const cacheDir = await ensureFaviconCacheDir();
           const all = [];
           const seenIds = new Set();
 
           const windows = Services.wm.getEnumerator("navigator:browser");
+          const winList = [];
           while (windows.hasMoreElements()) {
-            const win = windows.getNext();
-            for (const rec of collectPinnedTabsFromWindow(win, trackers)) {
+            winList.push(windows.getNext());
+          }
+
+          for (const win of winList) {
+            const list = await collectPinnedTabsFromWindow(
+              win,
+              trackers,
+              cacheDir
+            );
+            for (const rec of list) {
               if (seenIds.has(rec.id)) {
                 continue;
               }

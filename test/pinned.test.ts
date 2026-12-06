@@ -74,6 +74,8 @@ function loadZenTabsExperiment(opts: {
   windows: unknown[];
   tabIdMap: Map<unknown, number>;
   windowIdMap: Map<unknown, number>;
+  placesFavicons?: Map<string, { rawData: Uint8Array; mimeType: string }>;
+  writtenFiles?: Map<string, Uint8Array>;
 }) {
   const apiPath = path.resolve(import.meta.dir, "../src/extension/experiment/zen-tabs-api.js");
   const source = readFileSync(apiPath, "utf8");
@@ -81,29 +83,65 @@ function loadZenTabsExperiment(opts: {
   for (const [tab, id] of opts.tabIdMap.entries()) {
     reverseTabs.set(id, tab);
   }
+  const written = opts.writtenFiles ?? new Map<string, Uint8Array>();
 
   class MockExtensionAPI {}
 
   const sandbox: Record<string, unknown> = {
     ExtensionAPI: MockExtensionAPI,
+    URL,
+    Cc: {
+      "@mozilla.org/process/environment;1": {
+        getService: () => ({ get: (k: string) => (k === "XDG_CACHE_HOME" ? "/tmp/test-cache" : "") }),
+      },
+    },
+    Ci: { nsIEnvironment: {}, nsIFile: {} },
+    PathUtils: {
+      join: (...parts: string[]) => parts.join("/"),
+    },
+    IOUtils: {
+      makeDirectory: async () => {},
+      exists: async (p: string) => written.has(p),
+      write: async (p: string, bytes: Uint8Array) => {
+        written.set(p, bytes);
+      },
+    },
     ChromeUtils: {
-      importESModule: () => ({
-        ExtensionParent: {
-          apiManager: {
-            global: {
-              tabTracker: {
-                getId: (t: unknown) => opts.tabIdMap.get(t) ?? -1,
-                getTab: (id: number, fallback: unknown) => reverseTabs.get(id) ?? fallback,
+      importESModule: (spec: string) => {
+        if (spec.includes("PlacesUtils")) {
+          return {
+            PlacesUtils: {
+              favicons: {
+                getFaviconForPage: async (uri: { spec: string }) =>
+                  opts.placesFavicons?.get(uri.spec) ?? null,
               },
-              windowTracker: {
-                getId: (w: unknown) => opts.windowIdMap.get(w) ?? -1,
+            },
+          };
+        }
+        return {
+          ExtensionParent: {
+            apiManager: {
+              global: {
+                tabTracker: {
+                  getId: (t: unknown) => opts.tabIdMap.get(t) ?? -1,
+                  getTab: (id: number, fallback: unknown) => reverseTabs.get(id) ?? fallback,
+                },
+                windowTracker: {
+                  getId: (w: unknown) => opts.windowIdMap.get(w) ?? -1,
+                },
               },
             },
           },
-        },
-      }),
+        };
+      },
     },
     Services: {
+      io: {
+        newURI: (spec: string) => ({ spec, prePath: new URL(spec).origin }),
+      },
+      dirsvc: {
+        get: () => ({ path: "/tmp/test-home" }),
+      },
       wm: {
         getEnumerator: () => {
           let i = 0;
@@ -240,10 +278,18 @@ describe("zenTabs experiment API", () => {
     ]);
     const windowIdMap = new Map<unknown, number>([[mainWin, 1]]);
 
+    const writtenFiles = new Map<string, Uint8Array>();
+    const placesFavicons = new Map<string, { rawData: Uint8Array; mimeType: string }>([
+      ["https://docs.meetovo.dev/", { rawData: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), mimeType: "image/png" }],
+    ]);
+    (renamedPin as unknown as { image: string }).image = "data:image/png;base64,iVBORw0KGgo=";
+
     const api = loadZenTabsExperiment({
       windows: [mainWin, privateWin],
       tabIdMap,
       windowIdMap,
+      placesFavicons,
+      writtenFiles,
     });
 
     const { tabs } = await api.listPinned();
@@ -269,6 +315,9 @@ describe("zenTabs experiment API", () => {
       isActiveSpace: false,
       isEssential: false,
     });
+    expect(String(byId.get(11)?.iconPath)).toMatch(
+      /^\/tmp\/test-cache\/nixos-browser-integration\/favicons\/[0-9a-f]{16}\.png$/,
+    );
     expect(byId.get(12)).toMatchObject({
       id: 12,
       label: "On-Call Playbook",
@@ -278,6 +327,11 @@ describe("zenTabs experiment API", () => {
       folderPath: "Engineering / Runbooks",
       discarded: true,
     });
+    // Unloaded tab fell back to origin favicon via PlacesUtils
+    expect(String(byId.get(12)?.iconPath)).toMatch(
+      /^\/tmp\/test-cache\/nixos-browser-integration\/favicons\/[0-9a-f]{16}\.png$/,
+    );
+    expect(writtenFiles.size).toBe(2);
 
     const focusRes = await api.focusTab(12);
     expect(focusRes).toEqual({ ok: true });

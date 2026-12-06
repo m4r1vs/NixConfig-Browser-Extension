@@ -1,6 +1,6 @@
 {
   "name": "nixos-browser-integration",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "General-purpose NixOS Integration browser extension (Firefox/Zen & Chromium/Helium), Native Messaging bridge, and CLI.",
   "private": true,
   "type": "module",

@@ -22,6 +22,7 @@ export interface ZenPinnedTabRaw {
   customLabel?: string;
   title: string;
   url: string;
+  iconPath?: string;
   active: boolean;
   discarded: boolean;
   isEssential: boolean;
