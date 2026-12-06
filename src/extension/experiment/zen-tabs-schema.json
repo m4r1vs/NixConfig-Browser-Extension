@@ -1,0 +1,26 @@
+[
+  {
+    "namespace": "zenTabs",
+    "description": "Privileged Zen Browser chrome API for listing pinned/essential tabs across all Zen Spaces and switching to any tab & space.",
+    "functions": [
+      {
+        "name": "listPinned",
+        "type": "function",
+        "async": true,
+        "parameters": []
+      },
+      {
+        "name": "focusTab",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "tabId",
+            "type": "integer",
+            "minimum": 0
+          }
+        ]
+      }
+    ]
+  }
+]

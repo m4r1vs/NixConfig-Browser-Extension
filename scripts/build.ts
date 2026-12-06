@@ -178,6 +178,18 @@ async function buildExtensionTarget(target: "firefox" | "chromium"): Promise<voi
     writeFileSync(path.join(outDir, `icons/icon-${size}.png`), renderIconPng(size));
   }
 
+  if (target === "firefox") {
+    mkdirSync(path.join(outDir, "experiment"), { recursive: true });
+    copyFileSync(
+      path.join(ROOT, "src/extension/experiment/zen-tabs-schema.json"),
+      path.join(outDir, "experiment/zen-tabs-schema.json"),
+    );
+    copyFileSync(
+      path.join(ROOT, "src/extension/experiment/zen-tabs-api.js"),
+      path.join(outDir, "experiment/zen-tabs-api.js"),
+    );
+  }
+
   const manifest = target === "firefox" ? buildFirefoxManifest() : buildChromiumManifest();
   writeFileSync(path.join(outDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }

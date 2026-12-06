@@ -65,6 +65,16 @@ export function buildFirefoxManifest(): Record<string, unknown> {
       scripts: ["background.js"],
       type: "module",
     },
+    experiment_apis: {
+      zenTabs: {
+        schema: "experiment/zen-tabs-schema.json",
+        parent: {
+          scopes: ["addon_parent"],
+          script: "experiment/zen-tabs-api.js",
+          paths: [["zenTabs"]],
+        },
+      },
+    },
     browser_specific_settings: {
       gecko: {
         id: FIREFOX_ADDON_ID,

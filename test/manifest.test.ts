@@ -27,20 +27,35 @@ function deriveChromiumExtensionId(base64SpkiKey: string): string {
 }
 
 describe("Extension & Native Messaging manifests", () => {
-  test("Version is 0.2.0", () => {
-    expect(EXTENSION_VERSION).toBe("0.2.0");
+  test("Version is 0.3.0", () => {
+    expect(EXTENSION_VERSION).toBe("0.3.0");
   });
 
   test("Chromium pinned key hashes to exact CHROMIUM_EXTENSION_ID", () => {
     expect(deriveChromiumExtensionId(CHROMIUM_MANIFEST_KEY)).toBe(CHROMIUM_EXTENSION_ID);
   });
 
-  test("Firefox manifest includes gecko ID, min version 128.0, container permissions, loopback content scripts, and no commands", () => {
+  test("Firefox manifest includes gecko ID, min version 128.0, container permissions, zenTabs experiment_apis, loopback content scripts, and no commands", () => {
     const manifest = buildFirefoxManifest();
     expect(manifest.manifest_version).toBe(3);
-    expect(manifest.version).toBe("0.2.0");
+    expect(manifest.version).toBe("0.3.0");
     expect(manifest.commands).toBeUndefined();
     expect(manifest.key).toBeUndefined();
+
+    const experiments = manifest.experiment_apis as {
+      zenTabs: {
+        schema: string;
+        parent: { scopes: string[]; script: string; paths: string[][] };
+      };
+    };
+    expect(experiments.zenTabs).toEqual({
+      schema: "experiment/zen-tabs-schema.json",
+      parent: {
+        scopes: ["addon_parent"],
+        script: "experiment/zen-tabs-api.js",
+        paths: [["zenTabs"]],
+      },
+    });
 
     const gecko = (
       manifest.browser_specific_settings as {
@@ -83,12 +98,13 @@ describe("Extension & Native Messaging manifests", () => {
     });
   });
 
-  test("Chromium manifest includes pinned key, service_worker, <all_urls>, loopback content scripts, no Firefox-only permissions, and no commands", () => {
+  test("Chromium manifest includes pinned key, service_worker, <all_urls>, loopback content scripts, no Firefox-only permissions, no experiment_apis, and no commands", () => {
     const manifest = buildChromiumManifest();
     expect(manifest.manifest_version).toBe(3);
-    expect(manifest.version).toBe("0.2.0");
+    expect(manifest.version).toBe("0.3.0");
     expect(manifest.key).toBe(CHROMIUM_MANIFEST_KEY);
     expect(manifest.commands).toBeUndefined();
+    expect(manifest.experiment_apis).toBeUndefined();
     expect((manifest.background as { service_worker: string }).service_worker).toBe(
       "background.js",
     );

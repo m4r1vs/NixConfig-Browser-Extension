@@ -6,11 +6,12 @@ import {
 import {
   type ActiveTabSummary,
   type BrowserKind,
+  type PinnedTabInfo,
   type TabInfo,
   isHttpUrl,
 } from "../../shared/protocol";
 import { type ContextualIdentity, ext } from "../compat";
-import type { FeatureModule } from "../router";
+import { type FeatureModule, RpcErrorWithCode } from "../router";
 
 let runtimePrivacyConfig: PrivacyConfig = {};
 let trackedFocusedWindowId: number | null = null;
@@ -259,6 +260,87 @@ export async function getVisibleTabs(
   return visible;
 }
 
+export function sortPinnedTabs(tabs: PinnedTabInfo[]): PinnedTabInfo[] {
+  const bucketOf = (tab: PinnedTabInfo): number => {
+    if (tab.isActiveSpace && !tab.isEssential) return 0;
+    if (tab.isEssential) return 1;
+    return 2;
+  };
+  return [...tabs].sort((a, b) => {
+    const ba = bucketOf(a);
+    const bb = bucketOf(b);
+    if (ba !== bb) return ba - bb;
+    const sa = a.spaceOrder ?? Number.MAX_SAFE_INTEGER;
+    const sb = b.spaceOrder ?? Number.MAX_SAFE_INTEGER;
+    if (sa !== sb) return sa - sb;
+    const oa = a.orderIndex ?? a.id;
+    const ob = b.orderIndex ?? b.id;
+    return oa - ob;
+  });
+}
+
+export async function listPinnedTabs(browser: BrowserKind): Promise<PinnedTabInfo[]> {
+  if (ext.zenTabs?.listPinned) {
+    try {
+      const res = await ext.zenTabs.listPinned();
+      const raw = Array.isArray(res?.tabs) ? res.tabs : [];
+      return sortPinnedTabs(raw.map((t) => ({ ...t, browser })));
+    } catch {
+      // Fall back to standard WebExtension tabs.query below if experiment API fails.
+    }
+  }
+
+  const tabs = await ext.tabs.query({ pinned: true });
+  const mapped: PinnedTabInfo[] = tabs
+    .filter((t) => typeof t.id === "number" && t.id >= 0 && !t.incognito)
+    .map((t, idx) => {
+      const norm = normalizeTab(t, browser);
+      return {
+        id: norm.id,
+        windowId: norm.windowId,
+        browser,
+        label: norm.title || norm.url || "Untitled Pinned Tab",
+        title: norm.title,
+        url: norm.url,
+        active: norm.active,
+        discarded: norm.discarded,
+        isEssential: false,
+        ...(norm.containerName ? { spaceName: norm.containerName } : {}),
+        orderIndex: idx,
+      };
+    });
+  return sortPinnedTabs(mapped);
+}
+
+export async function focusTabById(tabId: number): Promise<void> {
+  if (!Number.isSafeInteger(tabId) || tabId < 0) {
+    throw new RpcErrorWithCode("INVALID_PARAMS", "tabId must be a non-negative integer");
+  }
+
+  if (ext.zenTabs?.focusTab) {
+    const res = await ext.zenTabs.focusTab(tabId);
+    if (res?.ok) {
+      return;
+    }
+    throw new RpcErrorWithCode("TAB_NOT_FOUND", res?.error || `Could not focus tab ${tabId}`);
+  }
+
+  let tab: chrome.tabs.Tab;
+  try {
+    tab = await ext.tabs.get(tabId);
+  } catch {
+    throw new RpcErrorWithCode("TAB_NOT_FOUND", `Tab ${tabId} not found`);
+  }
+  await ext.tabs.update(tabId, { active: true });
+  if (typeof tab.windowId === "number" && tab.windowId >= 0) {
+    try {
+      await ext.windows.update(tab.windowId, { focused: true });
+    } catch {
+      // Focusing window may be restricted by platform WM; tab activation still succeeded.
+    }
+  }
+}
+
 export const coreFeature: FeatureModule = {
   name: "core",
   methods: {
@@ -285,6 +367,17 @@ export const coreFeature: FeatureModule = {
     "tabs.visible": async (_params, ctx) => {
       const tabs = await getVisibleTabs(ctx.getMeta().browser);
       return { tabs };
+    },
+
+    "tabs.listPinned": async (_params, ctx) => {
+      const tabs = await listPinnedTabs(ctx.getMeta().browser);
+      return { tabs };
+    },
+
+    "tabs.focus": async (params) => {
+      const tabId = Number(params.tabId);
+      await focusTabById(tabId);
+      return { ok: true, tabId };
     },
   },
 };

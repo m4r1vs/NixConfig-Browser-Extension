@@ -8,6 +8,7 @@ import type {
   ExtractedArticle,
   HistoryEntry,
   PageReadResult,
+  PinnedTabInfo,
   ScreenshotResult,
   TabInfo,
   TabSearchMatch,
@@ -49,6 +50,8 @@ Commands:
   status                              List connected browsers and bridge status
   active-tab                          Inspect the active tab of the focused/latest browser
   list-tabs [--space <n>] [--visible] List open tabs across all connected browsers
+  list-pinned-tabs [--space <n>]      List pinned & essential tabs across all Zen Spaces (with custom labels)
+  focus-tab <ref>                     Focus a tab (switching Zen Space and restoring if unloaded)
   search-tabs <query> [--in-content]  Search open tabs by title/URL (and optionally page content)
   read [<ref>] [--mode <m>] [--visible] Read active, visible, or referenced tab (<browser>:<id>)
   read-tabs <ref>... [--mode <m>]     Read multiple tabs in parallel
@@ -214,6 +217,16 @@ function formatTabLine(tab: TabInfo): string {
   return `${marker} [${ref}]${flagStr} ${tab.title || "(untitled)"} — ${tab.url}`;
 }
 
+function formatPinnedTabLine(tab: PinnedTabInfo): string {
+  const ref = `${tab.browser}:${tab.id}`;
+  const marker = tab.active ? "*" : tab.discarded ? "○" : " ";
+  const meta: string[] = [];
+  if (tab.spaceName) meta.push(tab.spaceName);
+  if (tab.folderPath) meta.push(tab.folderPath);
+  const metaStr = meta.length > 0 ? ` (${meta.join(" › ")})` : "";
+  return `${marker} [${ref}]${metaStr} ${tab.label} — ${tab.url}`;
+}
+
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv);
   if (!parsed.command) {
@@ -296,6 +309,62 @@ async function main(): Promise<void> {
       };
       const human = allTabs.map(formatTabLine).join("\n");
       emit(payload, human, parsed.json);
+      process.exit(0);
+    }
+
+    if (parsed.command === "list-pinned-tabs") {
+      const outcomes = await callAllBrowsers("tabs.listPinned", {}, { browser: parsed.browser });
+      const spaceFilter = parsed.space?.trim().toLowerCase();
+      const allTabs: PinnedTabInfo[] = [];
+
+      for (const outcome of outcomes) {
+        if (!outcome.ok) continue;
+        const tabs = (outcome.result as { tabs?: PinnedTabInfo[] })?.tabs ?? [];
+        for (const tab of tabs) {
+          if (spaceFilter && !(tab.spaceName || "").toLowerCase().includes(spaceFilter)) {
+            continue;
+          }
+          allTabs.push(tab);
+        }
+      }
+
+      const firstTarget = outcomes[0]?.target;
+      const payload = {
+        ok: true,
+        ...(outcomes.length === 1 && firstTarget
+          ? { browser: firstTarget.browser, browserName: firstTarget.browserName }
+          : {}),
+        browsers: outcomes.map((o) => ({
+          browser: o.target.browser,
+          browserName: o.target.browserName,
+          ok: o.ok,
+        })),
+        count: allTabs.length,
+        tabs: allTabs,
+      };
+      const human = allTabs.map(formatPinnedTabLine).join("\n");
+      emit(payload, human, parsed.json);
+      process.exit(0);
+    }
+
+    if (parsed.command === "focus-tab") {
+      const refTarget = resolveRefTarget(parsed.positional[0], parsed.browser, parsed.tabId);
+      if (typeof refTarget.tabId !== "number") {
+        throw new BridgeClientError(
+          "INVALID_ARGS",
+          "Usage: nixos-browser-ctl focus-tab <tabId|browser:tabId>",
+        );
+      }
+      const { target } = await callActiveBrowser(
+        "tabs.focus",
+        { tabId: refTarget.tabId },
+        { browser: refTarget.browser },
+      );
+      emit(
+        { ok: true, browser: target.browser, browserName: target.browserName, tabId: refTarget.tabId },
+        `Focused [${target.browser}:${refTarget.tabId}]`,
+        parsed.json,
+      );
       process.exit(0);
     }
 

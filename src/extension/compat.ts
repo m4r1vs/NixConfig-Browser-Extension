@@ -15,6 +15,30 @@ interface ContextualIdentitiesApi {
   onRemoved?: { addListener: (cb: (info: { contextualIdentity: ContextualIdentity }) => void) => void };
 }
 
+export interface ZenPinnedTabRaw {
+  id: number;
+  windowId: number;
+  label: string;
+  customLabel?: string;
+  title: string;
+  url: string;
+  active: boolean;
+  discarded: boolean;
+  isEssential: boolean;
+  spaceId?: string;
+  spaceName?: string;
+  spaceIcon?: string;
+  isActiveSpace?: boolean;
+  folderPath?: string;
+  spaceOrder?: number;
+  orderIndex?: number;
+}
+
+interface ZenTabsExperimentApi {
+  listPinned: () => Promise<{ tabs: ZenPinnedTabRaw[] }>;
+  focusTab: (tabId: number) => Promise<{ ok: boolean; error?: string }>;
+}
+
 // Minimal cross-browser WebExtension API surface that works identically on
 // Firefox/Zen (`globalThis.browser`) and Chromium/Helium (`globalThis.chrome`).
 export type BrowserNamespace = typeof chrome & {
@@ -28,6 +52,7 @@ export type BrowserNamespace = typeof chrome & {
     ) => Promise<string>;
   };
   contextualIdentities?: ContextualIdentitiesApi;
+  zenTabs?: ZenTabsExperimentApi;
 };
 
 export function getWebExtApi(): BrowserNamespace {

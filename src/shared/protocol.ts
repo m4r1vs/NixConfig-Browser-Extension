@@ -49,6 +49,26 @@ export interface TabInfo {
   lastAccessed?: number;
 }
 
+export interface PinnedTabInfo {
+  id: number;
+  windowId: number;
+  browser: BrowserKind;
+  label: string;
+  customLabel?: string;
+  title: string;
+  url: string;
+  active: boolean;
+  discarded: boolean;
+  isEssential: boolean;
+  spaceId?: string;
+  spaceName?: string;
+  spaceIcon?: string;
+  isActiveSpace?: boolean;
+  folderPath?: string;
+  spaceOrder?: number;
+  orderIndex?: number;
+}
+
 export interface ExtractedArticle {
   url: string;
   title: string;
